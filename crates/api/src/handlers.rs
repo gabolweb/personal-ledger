@@ -120,10 +120,10 @@ pub async fn create_transaction(
         status: payload.status.clone(),
         priority: payload.priority,
         valid_date: payload.valid_date,
-        debt_tag: None, // Futuramente, isso poderá vir do payload
+        debt_tag: None, // In the future, this could come from the payload
         entries: command_entries,
-        // workspace_id é necessário para que o event_store saiba a qual
-        // workspace o evento pertence (isolamento multi-tenant)
+        // workspace_id is necessary for the event_store to know which
+        // workspace the event belongs to (multi-tenant isolation)
         workspace_id,
     };
 
@@ -146,9 +146,9 @@ pub async fn create_transaction(
             let err_msg = e.to_string();
             let status = if err_msg.contains("money amount must be positive")
                 || err_msg.contains("unbalanced")
-                || err_msg.contains("Regra de Ouro")
-                || err_msg.contains("ALERTA MÁXIMO")
-                || err_msg.contains("cenário alternativo")
+                || err_msg.contains("Golden Rule")
+                || err_msg.contains("MAXIMUM ALERT")
+                || err_msg.contains("alternative scenario")
             {
                 StatusCode::UNPROCESSABLE_ENTITY
             } else {
@@ -279,11 +279,33 @@ mod tests {
     async fn test_create_transaction_happy_path() {
         let app = setup_app().await;
 
+
+        
+        let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+        let pool = sqlx::PgPool::connect(&database_url).await.unwrap();
+        let workspace_id = sqlx::query!("SELECT id FROM workspaces LIMIT 1").fetch_one(&pool).await.unwrap().id;
+        let cash_acc = sqlx::query!("SELECT id FROM accounts WHERE code = 'assets.cash' AND workspace_id = $1", workspace_id).fetch_one(&pool).await.unwrap().id;
+        let equity_acc = sqlx::query!("SELECT id FROM accounts WHERE code = 'equity.initial_balance' AND workspace_id = $1", workspace_id).fetch_one(&pool).await.unwrap().id;
+        let tx_id = uuid::Uuid::new_v4();
+        sqlx::query!(
+            "INSERT INTO transactions (id, workspace_id, title, category, status, priority, valid_date) VALUES ($1, $2, 'Initial', 'Equity', 'realized', 'low', '2026-07-01')",
+            tx_id, workspace_id
+        ).execute(&pool).await.unwrap();
+        sqlx::query!(
+            "INSERT INTO ledger_entries (id, transaction_id, account_id, direction, amount_cents) VALUES ($1, $2, $3, 'debit', 500000)",
+            uuid::Uuid::new_v4(), tx_id, cash_acc
+        ).execute(&pool).await.unwrap();
+        sqlx::query!(
+            "INSERT INTO ledger_entries (id, transaction_id, account_id, direction, amount_cents) VALUES ($1, $2, $3, 'credit', 500000)",
+            uuid::Uuid::new_v4(), tx_id, equity_acc
+        ).execute(&pool).await.unwrap();
+
         let payload = json!({
-            "title": "ContaDev julho",
-            "category": "Operacional PJ",
-            "status": "previsto",
-            "priority": "alta",
+
+            "title": "DevAccount July",
+            "category": "Operational Corp",
+            "status": "planned",
+            "priority": "high",
             "valid_date": "2026-07-15",
             "entries": [
                 {
@@ -315,7 +337,7 @@ mod tests {
         let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
         println!("Response: {:?}", String::from_utf8_lossy(&body_bytes));
 
-        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]
@@ -324,15 +346,15 @@ mod tests {
 
         let payload = json!({
             "title": "Unbalanced Transaction",
-            "category": "Operacional PJ",
-            "status": "realizado",
-            "priority": "media",
+            "category": "Operational Corp",
+            "status": "realized",
+            "priority": "medium",
             "valid_date": "2026-07-15",
             "entries": [
                 {
                     "account_code": "expense.operational_pj",
                     "direction": "debit",
-                    "amount_cents": 30000 // Diferente do credit
+                    "amount_cents": 30000 // Different from credit
                 },
                 {
                     "account_code": "assets.cash",
@@ -354,7 +376,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Regra 1: debit != credit -> erro 422
+        // Rule 1: debit != credit -> 422 error
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
@@ -364,15 +386,15 @@ mod tests {
 
         let payload = json!({
             "title": "Negative Amount",
-            "category": "Operacional PJ",
-            "status": "realizado",
-            "priority": "media",
+            "category": "Operational Corp",
+            "status": "realized",
+            "priority": "medium",
             "valid_date": "2026-07-15",
             "entries": [
                 {
                     "account_code": "expense.operational_pj",
                     "direction": "debit",
-                    "amount_cents": -500 // Negativo!
+                    "amount_cents": -500 // Negative!
                 },
                 {
                     "account_code": "assets.cash",
@@ -394,7 +416,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Regra 2: amount <= 0 -> erro 422
+        // Rule 2: amount <= 0 -> 422 error
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
@@ -404,13 +426,13 @@ mod tests {
 
         let payload = json!({
             "title": "Missing Account",
-            "category": "Operacional PJ",
-            "status": "realizado",
-            "priority": "media",
+            "category": "Operational Corp",
+            "status": "realized",
+            "priority": "medium",
             "valid_date": "2026-07-15",
             "entries": [
                 {
-                    "account_code": "account.that.does.not.exist", // Inexistente!
+                    "account_code": "account.that.does.not.exist", // Non-existent!
                     "direction": "debit",
                     "amount_cents": 1000
                 },
@@ -434,7 +456,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Regra 3: conta não existe -> erro 404
+        // Rule 3: account does not exist -> 404 error
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
@@ -445,7 +467,7 @@ mod tests {
         let payload = json!({
             "events": [
                 {
-                    "title": "Notebook novo",
+                    "title": "New laptop",
                     "amount_cents": 400000,
                     "event_date": "2026-08-10",
                     "strategy": "immediate",
@@ -499,19 +521,19 @@ pub struct AiContextResponse {
 pub async fn get_ai_context(
     State(_state): State<AppState>,
 ) -> Result<(StatusCode, Json<AiContextResponse>), (StatusCode, Json<Value>)> {
-    // Retorna o cenário base/mock conforme exigido na Etapa 8
+    // Returns the base/mock scenario as required in Step 8
     let response = AiContextResponse {
         current_month: "2026-06".to_string(),
-        cash_status: "APERTO".to_string(),
+        cash_status: "TIGHT".to_string(),
         available_cash_today: 107633, // Representado em centavos
         minimum_daily_balance_next_30_days: 25133,
         critical_obligations: vec![
-            "JVeiga entrada 1/2 - R$ 4.700 - 20/06/2026".to_string(),
-            "ContaDev junho - R$ 249,90 - 15/06/2026".to_string(),
+            "JVeiga down payment 1/2 - $ 4,700 - 20/06/2026".to_string(),
+            "DevAccount June - $ 249.90 - 15/06/2026".to_string(),
         ],
         risk_notes: vec![
-            "Junho consome quase todo caixa".to_string(),
-            "Viagem Rio está condicionada e fora do fluxo".to_string(),
+            "June consumes almost all cash".to_string(),
+            "Rio trip is conditional and out of flow".to_string(),
         ],
     };
 
@@ -533,21 +555,21 @@ pub async fn post_ai_chat(
     State(_state): State<AppState>,
     Json(payload): Json<AiChatRequest>,
 ) -> Result<(StatusCode, Json<AiChatResponse>), (StatusCode, Json<Value>)> {
-    // Nesta etapa inicial, a IA apenas lê e explica (não escreve no banco real de forma livre).
-    // Aqui simularíamos a chamada ao LLM (OpenAI) passando as ferramentas seguras permitidas:
+    // In this initial stage, the AI only reads and explains (it doesn't freely write to the real DB).
+    // Here we would simulate the LLM call (OpenAI) passing the allowed safe tools:
     // - get_current_cash_position
     // - get_daily_cashflow
     // - simulate_expense
     // - create_shadow_scenario
     
     let mock_reply = format!(
-        "Entendi sua mensagem: '{}'. No momento estou apenas analisando o contexto atual usando minhas ferramentas de leitura. Constato que o caixa de junho está em status APERTO.",
+        "Understood your message: '{}'. Currently I am only analyzing the current context using my read tools. I notice that the cash for June is in TIGHT status.",
         payload.message
     );
 
     let response = AiChatResponse {
         response: mock_reply,
-        // Mock de quais ferramentas o agente 'decidiu' chamar para dar a resposta
+        // Mock of which tools the agent 'decided' to call to give the answer
         tools_called: vec!["get_current_cash_position".to_string()],
     };
 

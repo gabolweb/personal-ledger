@@ -14,25 +14,25 @@ CREATE TYPE ledger_direction AS ENUM (
 );
 
 CREATE TYPE transaction_status AS ENUM (
-  'realizado',
-  'previsto',
-  'programado',
-  'planejado',
-  'estimado',
-  'recorrente',
-  'condicionado',
-  'a_negociar',
-  'em_aberto_estrategico',
-  'rascunho_ia',
+  'realized',
+  'planned',
+  'scheduled',
+  'forecasted',
+  'estimated',
+  'recurring',
+  'conditional',
+  'to_negotiate',
+  'strategic_open',
+  'ai_draft',
   'shadow_only'
 );
 
 CREATE TYPE priority_level AS ENUM (
-  'critica',
-  'alta',
-  'media',
-  'baixa',
-  'estrategica'
+  'critical',
+  'high',
+  'medium',
+  'low',
+  'strategic'
 );
 
 CREATE TYPE actor_type AS ENUM (

@@ -8,7 +8,7 @@ use sqlx::PgPool;
 /// Grava eventos no formato:
 ///   INSERT INTO event_store (id, workspace_id, aggregate_id, ...)
 ///
-/// Cada campo do DomainEvent mapeia diretamente para uma coluna.
+/// Each field of the DomainEvent maps directly to a column.
 /// O payload e metadata ficam como JSONB — o Postgres indexa e consulta
 /// eficientemente, e a IA pode ler diretamente no futuro.
 pub struct PgEventStoreRepository {
@@ -40,7 +40,7 @@ impl EventStoreRepository for PgEventStoreRepository {
         // O event store é append-only (só insere, nunca atualiza).
         // A atomicidade entre transactions+ledger_entries e o evento
         // fica garantida no nível do TransactionService — se o INSERT
-        // do evento falhar, o service retorna erro e o chamador pode
+        // of the event fails, the service returns an error and the caller can
         // tratar (ex: tentar novamente, alertar, etc).
         //
         // Em sistemas de produção de alta criticidade, você colocaria

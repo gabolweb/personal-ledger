@@ -69,8 +69,8 @@ impl<R: TransactionRepository, E: EventStoreRepository, P: CashflowProjectionRep
     ///
     /// Fluxo:
     ///   1. Valida os lançamentos contábeis (amount > 0, débitos == créditos)
-    ///   2. Aplica a Regra de Ouro do Caixa
-    ///   3. Verifica se o status entra no fluxo base de caixa
+    ///   2. Applies the Cash Golden Rule
+    ///   3. Checks if the status enters the base cash flow
     ///   4. Persiste transactions + ledger_entries
     ///   5. Emite o evento `transaction_created` no event_store
     pub async fn execute(
@@ -91,9 +91,9 @@ impl<R: TransactionRepository, E: EventStoreRepository, P: CashflowProjectionRep
             });
         }
 
-        // Calcular o total de saída para a regra de caixa.
-        // Apenas transações que afetam contas de Ativo (caixa/banco) impactam o saldo.
-        // Crédito em Ativo = saída de caixa. Débito em Ativo = entrada de caixa.
+        // Calculate the total outflow for the cash rule.
+        // Only transactions affecting Asset accounts (cash/bank) impact the balance.
+        // Credit in Asset = cash outflow. Debit in Asset = cash inflow.
         let mut cash_inflow = 0_i64;
         let mut cash_outflow = 0_i64;
 
@@ -110,7 +110,7 @@ impl<R: TransactionRepository, E: EventStoreRepository, P: CashflowProjectionRep
         let net_outflow = cash_outflow - cash_inflow;
         let outflow_cents = net_outflow.max(0);
 
-        // ── Passo 2: Aplicar a Regra de Ouro do Caixa ─────────────────────
+        // ── Step 2: Apply the Cash Golden Rule ─────────────────────
         let projected_balance_before = self
             .projection
             .get_projected_balance_before(command.workspace_id, command.valid_date)
@@ -130,9 +130,9 @@ impl<R: TransactionRepository, E: EventStoreRepository, P: CashflowProjectionRep
 
         if let Some(err) = CashGoldenRuleValidator::to_domain_error(&rule_input, &validation_result)
         {
-            // Se a regra bloqueia ou redireciona, nós abortamos a criação com erro de domínio.
+            // If the rule blocks or redirects, we abort the creation with a domain error.
             // Para "RouteToScenario", poderíamos no futuro converter para "shadow scenario"
-            // automaticamente, mas por enquanto falhamos para que a API saiba e tome a ação.
+            // automatically, but for now we fail so the API knows and takes action.
             return Err(err.into());
         }
 
@@ -158,7 +158,7 @@ impl<R: TransactionRepository, E: EventStoreRepository, P: CashflowProjectionRep
         ledger_tx.validate_balanced()?;
 
         // ── Passo 5: Verificar se entra no fluxo base ─────────────────────
-        // Status como "condicionado" e "rascunho_ia" não entram no fluxo.
+        // Status como "conditional" e "ai_draft" não entram no fluxo.
         let projected_in_cashflow = domain_tx.status.enters_base_cashflow();
 
         // ── Passo 6: Persistir no banco (transactions + ledger_entries) ───
@@ -179,7 +179,7 @@ impl<R: TransactionRepository, E: EventStoreRepository, P: CashflowProjectionRep
         //   "payload": {
         //     "title": "ContaDev julho",
         //     "amount_cents": 24990,
-        //     "status": "previsto"
+        //     "status": "planned"
         //   }
         // }
         let total_cents: i64 = ledger_entries
@@ -220,16 +220,16 @@ impl<R: TransactionRepository, E: EventStoreRepository, P: CashflowProjectionRep
 // Fica aqui para não poluir o service com lógica de serialização.
 fn status_to_str(status: &TransactionStatus) -> &'static str {
     match status {
-        TransactionStatus::Realizado => "realizado",
-        TransactionStatus::Previsto => "previsto",
-        TransactionStatus::Programado => "programado",
-        TransactionStatus::Planejado => "planejado",
-        TransactionStatus::Estimado => "estimado",
-        TransactionStatus::Recorrente => "recorrente",
-        TransactionStatus::Condicionado => "condicionado",
-        TransactionStatus::ANegociar => "a_negociar",
-        TransactionStatus::EmAbertoEstrategico => "em_aberto_estrategico",
-        TransactionStatus::RascunhoIa => "rascunho_ia",
+        TransactionStatus::Realized => "realized",
+        TransactionStatus::Planned => "planned",
+        TransactionStatus::Scheduled => "scheduled",
+        TransactionStatus::Forecasted => "forecasted",
+        TransactionStatus::Estimated => "estimated",
+        TransactionStatus::Recurring => "recurring",
+        TransactionStatus::Conditional => "conditional",
+        TransactionStatus::ToNegotiate => "to_negotiate",
+        TransactionStatus::StrategicOpen => "strategic_open",
+        TransactionStatus::AiDraft => "ai_draft",
         TransactionStatus::ShadowOnly => "shadow_only",
     }
 }

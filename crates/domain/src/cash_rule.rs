@@ -1,4 +1,4 @@
-//! # Regra de Ouro do Caixa
+//! # Golden Rule do Caixa
 //!
 //! Implementação da regra central de controle financeiro (Seção 5.1 do product.md):
 //!
@@ -13,7 +13,7 @@
 //! | Saída prevista sem saldo       | `BlockedNegativeBalance`       |
 //! | Saída condicionada             | `SkippedNotInBaseFlow`         |
 //! | Saída estratégica atrasável    | `RouteToScenario`              |
-//! | Saída crítica sem caixa        | `CriticalAlert`                |
+//! | Saída crítica sem caixa        | `CriticallAlert`                |
 //! | Saída com saldo baixo          | `WarningLowBalance`            |
 //! | Isenção (dívida/atraso/passivo)| `ExemptDebtOrControlled`       |
 
@@ -21,85 +21,85 @@ use crate::{CashStatus, DebtTag, DomainError, PriorityLevel, TransactionStatus};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
-// ── Resultado da validação ──────────────────────────────────────────────────
+// ── Validation Result ──────────────────────────────────────────────────
 
-/// Resultado rico da validação da Regra de Ouro.
-/// Cada variante mapeia para um caso da tabela de decisão do produto.
+/// Rich validation result of the Golden Rule.
+/// Each variant maps to a case in the product decision table.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum CashValidationResult {
-    /// Saldo suficiente — transação pode prosseguir.
+    /// Sufficient balance — transaction can proceed.
     Allowed {
         projected_balance_cents: i64,
     },
 
-    /// Saldo ficará baixo após a transação (< R$ 500,00).
-    /// Não bloqueia, mas o sistema deve alertar.
+    /// Balance will be low after transaction (< $ 500.00).
+    /// Does not block, but the system must alert.
     WarningLowBalance {
         projected_balance_cents: i64,
         cash_status: CashStatus,
     },
 
-    /// Saída prevista/programada sem saldo — BLOQUEIA.
-    /// A transação não pode ser confirmada sem reclassificação.
+    /// Planned/scheduled outflow without balance — BLOCKS.
+    /// The transaction cannot be confirmed without reclassification.
     BlockedNegativeBalance {
         projected_balance_cents: i64,
         deficit_cents: i64,
     },
 
-    /// Saída CRÍTICA (JVeiga, Caixa, NF, impostos) sem caixa — ALERTA MÁXIMO.
-    /// Não bloqueia automaticamente (é uma obrigação que não pode ser sacrificada),
-    /// mas gera alerta ao nível mais alto para ação imediata.
-    CriticalAlert {
+    /// CRITICAL outflow (JVeiga, Caixa, NF, taxes) without cash — MAXIMUM ALERT.
+    /// Does not block automatically (it is an obligation that cannot be sacrificed),
+    /// but generates alert at the highest level for immediate action.
+    CriticallAlert {
         projected_balance_cents: i64,
         deficit_cents: i64,
     },
 
-    /// Saída estratégica (Prodigen, gadget, reserva) sem caixa.
-    /// Em vez de bloquear, redireciona para cenário alternativo.
+    /// Strategic outflow (Prodigen, gadget, reserve) without cash.
+    /// Instead of blocking, routes to alternative scenario.
     RouteToScenario {
         projected_balance_cents: i64,
         deficit_cents: i64,
     },
 
-    /// Transação isenta da regra — é dívida, atraso controlado ou passivo renegociado.
-    /// Passa independentemente do saldo.
+    /// Transaction exempt from rule — is debt, controlled delay or renegotiated liability.
+    /// Passes regardless of balance.
     ExemptDebtOrControlled {
         projected_balance_cents: i64,
         exemption_reason: ExemptionReason,
     },
 
-    /// Transação não entra no fluxo base (condicionado, rascunho_ia, shadow_only).
-    /// Não precisa de validação de caixa.
+    /// Transaction does not enter base flow (conditional, ai_draft, shadow_only).
+    /// Does not need cash validation.
     SkippedNotInBaseFlow,
 }
 
-/// Motivo da isenção da Regra de Ouro.
+/// Reason for exemption from the Golden Rule.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExemptionReason {
-    /// Status é em_aberto_estrategico (atraso controlado)
-    AtrasoControlado,
-    /// Status é a_negociar (passivo em renegociação)
-    PassivoEmNegociacao,
-    /// Transação marcada com DebtTag explícita
+    /// Status is strategic_open (controlled delay)
+    ControlledDelay,
+    /// Status is to_negotiate (liability in renegotiation)
+    LiabilityInNegotiation,
+    /// Transaction marked with explicit DebtTag
     DebtTag(String),
 }
 
 impl CashValidationResult {
-    /// Retorna `true` se a transação pode prosseguir (mesmo com warning).
+    /// Returns `true` if transaction can proceed (even with warning).
     pub fn is_allowed(&self) -> bool {
         matches!(
             self,
             Self::Allowed { .. }
                 | Self::WarningLowBalance { .. }
-                | Self::CriticalAlert { .. }
+                | Self::CriticallAlert { .. }
                 | Self::ExemptDebtOrControlled { .. }
                 | Self::SkippedNotInBaseFlow
         )
     }
 
-    /// Retorna `true` se a transação foi bloqueada.
+    /// Returns `true` if transaction was blocked.
     pub fn is_blocked(&self) -> bool {
         matches!(
             self,
@@ -107,91 +107,91 @@ impl CashValidationResult {
         )
     }
 
-    /// Retorna `true` se deve gerar alerta para o usuário.
+    /// Returns `true` if it should generate an alert for the user.
     pub fn requires_alert(&self) -> bool {
         matches!(
             self,
             Self::WarningLowBalance { .. }
-                | Self::CriticalAlert { .. }
+                | Self::CriticallAlert { .. }
                 | Self::RouteToScenario { .. }
                 | Self::BlockedNegativeBalance { .. }
         )
     }
 }
 
-// ── Input para validação ────────────────────────────────────────────────────
+// ── Input for Validation ────────────────────────────────────────────────────
 
-/// Dados necessários para validar uma saída contra a Regra de Ouro.
-/// A camada de aplicação monta esse struct a partir do command + projeção.
+/// Data needed to validate an outflow against the Golden Rule.
+/// The application layer builds this struct from command + projection.
 pub struct CashRuleInput {
     pub title: String,
     pub valid_date: NaiveDate,
     pub status: TransactionStatus,
     pub priority: PriorityLevel,
     pub debt_tag: Option<DebtTag>,
-    /// Valor total de saída da transação (em centavos, positivo).
+    /// Total outflow amount of transaction (in cents, positive).
     pub outflow_cents: i64,
-    /// Saldo projetado ANTES desta transação na data especificada.
+    /// Projected balance BEFORE this transaction on the specified date.
     pub projected_balance_before_cents: i64,
 }
 
-// ── Constantes ──────────────────────────────────────────────────────────────
+// ── Constants ──────────────────────────────────────────────────────────────
 
-/// Limiar de saldo baixo: R$ 500,00 (50_000 centavos).
-/// Abaixo desse valor, emitimos WarningLowBalance.
+/// Low balance threshold: $ 500.00 (50_000 cents).
+/// Below this value, we emit WarningLowBalance.
 const LOW_BALANCE_THRESHOLD_CENTS: i64 = 50_000;
 
-// ── Validador ───────────────────────────────────────────────────────────────
+// ── Validator ───────────────────────────────────────────────────────────────
 
-/// Validador puro da Regra de Ouro do Caixa.
+/// Pure validator for the Cash Golden Rule.
 ///
-/// Este é um value object sem estado — toda a lógica é função pura
-/// que recebe dados e retorna resultado determinístico.
+/// This is a stateless value object — all logic is pure function
+/// that receives data and returns deterministic result.
 pub struct CashGoldenRuleValidator;
 
 impl CashGoldenRuleValidator {
-    /// Valida uma transação de saída contra a Regra de Ouro.
+    /// Validates an outflow transaction against the Golden Rule.
     ///
-    /// ## Fluxo de decisão
+    /// ## Decision Flow
     ///
     /// ```text
-    /// 1. Status entra no fluxo base?
-    ///    NÃO → SkippedNotInBaseFlow
-    ///    SIM → continua
+    /// 1. Status enters base flow?
+    ///    NO -> SkippedNotInBaseFlow
+    ///    YES -> continue
     ///
-    /// 2. Status é isento (dívida/atraso)?
-    ///    SIM → ExemptDebtOrControlled
-    ///    NÃO → continua
+    /// 2. Status is exempt (debt/delay)?
+    ///    YES -> ExemptDebtOrControlled
+    ///    NO -> continue
     ///
-    /// 3. Transação tem DebtTag explícita?
-    ///    SIM → ExemptDebtOrControlled
-    ///    NÃO → continua
+    /// 3. Transaction has explicit DebtTag?
+    ///    YES -> ExemptDebtOrControlled
+    ///    NO -> continue
     ///
-    /// 4. Saída é positiva? (sanity check)
-    ///    NÃO (outflow == 0) → Allowed
-    ///    SIM → continua
+    /// 4. Outflow is positive? (sanity check)
+    ///    NO (outflow == 0) -> Allowed
+    ///    YES -> continue
     ///
-    /// 5. Saldo projetado após transação >= 0?
-    ///    SIM e >= threshold → Allowed
-    ///    SIM e < threshold  → WarningLowBalance
-    ///    NÃO → vai para step 6
+    /// 5. Projected balance after transaction >= 0?
+    ///    YES and >= threshold -> Allowed
+    ///    YES and < threshold  -> WarningLowBalance
+    ///    NO -> go to step 6
     ///
-    /// 6. Saldo negativo:
-    ///    Prioridade Estratégica → RouteToScenario
-    ///    Prioridade Crítica     → CriticalAlert
-    ///    Demais                 → BlockedNegativeBalance
+    /// 6. Negative balance:
+    ///    Strategic Priority -> RouteToScenario
+    ///    Prioridade Crítica     → CriticallAlert
+    ///    Others                 -> BlockedNegativeBalance
     /// ```
     pub fn validate(input: &CashRuleInput) -> CashValidationResult {
-        // ── Step 1: Status que não entra no fluxo base ──────────────────
+        // ── Step 1: Status that does not enter base flow ──────────────────
         if !input.status.enters_base_cashflow() {
-            // Exceção: status isentos que entram no fluxo (em_aberto_estrategico)
-            // São capturados pelo enters_base_cashflow como false,
-            // mas queremos marcar como isentos, não como "skipped".
+            // Exception: exempt statuses that enter the flow (strategic_open)
+            // Are captured by enters_base_cashflow as false,
+            // but we want to mark them as exempt, not as "skipped".
             if input.status.is_exempt_from_cash_rule() {
                 let projected = input.projected_balance_before_cents - input.outflow_cents;
                 let reason = match input.status {
-                    TransactionStatus::EmAbertoEstrategico => ExemptionReason::AtrasoControlado,
-                    TransactionStatus::ANegociar => ExemptionReason::PassivoEmNegociacao,
+                    TransactionStatus::StrategicOpen => ExemptionReason::ControlledDelay,
+                    TransactionStatus::ToNegotiate => ExemptionReason::LiabilityInNegotiation,
                     _ => unreachable!(),
                 };
                 return CashValidationResult::ExemptDebtOrControlled {
@@ -202,19 +202,19 @@ impl CashGoldenRuleValidator {
             return CashValidationResult::SkippedNotInBaseFlow;
         }
 
-        // ── Step 2: Status isento dentro do fluxo base ──────────────────
-        // (defensivo — atualmente nenhum status é simultaneamente
-        //  enters_base_cashflow=true e is_exempt=true, mas protege contra
-        //  mudanças futuras)
+        // ── Step 2: Exempt status within base flow ──────────────────
+        // (defensive — currently no status is simultaneously
+        //  enters_base_cashflow=true and is_exempt=true, but protects against
+        //  future changes)
 
-        // ── Step 3: DebtTag explícita ───────────────────────────────────
+        // ── Step 3: Explicit DebtTag ───────────────────────────────────
         if let Some(ref tag) = input.debt_tag {
             let projected = input.projected_balance_before_cents - input.outflow_cents;
             let tag_name = match tag {
-                DebtTag::DividaPf => "divida_pf",
-                DebtTag::PassivoRenegociado => "passivo_renegociado",
-                DebtTag::AtrasoControlado => "atraso_controlado",
-                DebtTag::Financiamento => "financiamento",
+                DebtTag::PersonalDebt => "personal_debt",
+                DebtTag::RenegotiatedLiability => "renegotiated_liability",
+                DebtTag::ControlledDelay => "controlled_delay",
+                DebtTag::Financing => "financing",
             };
             return CashValidationResult::ExemptDebtOrControlled {
                 projected_balance_cents: projected,
@@ -229,11 +229,11 @@ impl CashGoldenRuleValidator {
             };
         }
 
-        // ── Step 5: Calcular saldo projetado após transação ─────────────
+        // ── Step 5: Calculate projected balance after transaction ─────────────
         let projected_after = input.projected_balance_before_cents - input.outflow_cents;
 
         if projected_after >= 0 {
-            // Saldo positivo — verificar se está abaixo do limiar de alerta
+            // Positive balance — verify if it is below the alert threshold
             let cash_status = CashStatus::from_accumulated(projected_after);
             if projected_after < LOW_BALANCE_THRESHOLD_CENTS {
                 return CashValidationResult::WarningLowBalance {
@@ -246,10 +246,10 @@ impl CashGoldenRuleValidator {
             };
         }
 
-        // ── Step 6: Saldo negativo — decidir por prioridade ─────────────
+        // ── Step 6: Negative balance — decide by priority ─────────────
         let deficit_cents = projected_after.unsigned_abs() as i64;
 
-        // Estratégica → cenário alternativo (não bloqueia, redireciona)
+        // Strategic -> alternative scenario (does not block, routes)
         if input.priority.routes_to_scenario() {
             return CashValidationResult::RouteToScenario {
                 projected_balance_cents: projected_after,
@@ -257,27 +257,27 @@ impl CashGoldenRuleValidator {
             };
         }
 
-        // Crítica → alerta máximo (não pode ser sacrificada sem ação explícita)
-        if input.priority == PriorityLevel::Critica {
-            return CashValidationResult::CriticalAlert {
+        // Critical -> maximum alert (cannot be sacrificed without explicit action)
+        if input.priority == PriorityLevel::Critical {
+            return CashValidationResult::CriticallAlert {
                 projected_balance_cents: projected_after,
                 deficit_cents,
             };
         }
 
-        // Demais prioridades → bloqueia
+        // Other priorities -> block
         CashValidationResult::BlockedNegativeBalance {
             projected_balance_cents: projected_after,
             deficit_cents,
         }
     }
 
-    /// Converte um resultado de bloqueio em DomainError para propagação.
-    /// Usado pelo application service quando precisa retornar erro.
+    /// Converts a blocking result into a DomainError for propagation.
+    /// Used by application service when it needs to return an error.
     pub fn to_domain_error(input: &CashRuleInput, result: &CashValidationResult) -> Option<DomainError> {
         let projected_after = input.projected_balance_before_cents - input.outflow_cents;
-        let outflow_display = DomainError::format_brl_cents(input.outflow_cents);
-        let projected_display = DomainError::format_brl_cents(projected_after);
+        let outflow_display = DomainError::format_currency_cents(input.outflow_cents);
+        let projected_display = DomainError::format_currency_cents(projected_after);
         let date_str = input.valid_date.to_string();
 
         match result {
@@ -291,7 +291,7 @@ impl CashGoldenRuleValidator {
                     projected_display,
                 })
             }
-            CashValidationResult::CriticalAlert { .. } => {
+            CashValidationResult::CriticallAlert { .. } => {
                 Some(DomainError::NegativeBalanceCritical {
                     title: input.title.clone(),
                     date: date_str,
@@ -316,7 +316,7 @@ impl CashGoldenRuleValidator {
     }
 }
 
-// ── Testes ───────────────────────────────────────────────────────────────────
+// ── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
 mod tests {
@@ -330,20 +330,20 @@ mod tests {
 
     fn base_input() -> CashRuleInput {
         CashRuleInput {
-            title: "Teste".to_string(),
+            title: "Test".to_string(),
             valid_date: date("2026-06-15"),
-            status: TransactionStatus::Previsto,
-            priority: PriorityLevel::Media,
+            status: TransactionStatus::Planned,
+            priority: PriorityLevel::Medium,
             debt_tag: None,
             outflow_cents: 10_000,                 // R$ 100,00
             projected_balance_before_cents: 100_000, // R$ 1.000,00
         }
     }
 
-    // ── Caso 1: Saída com saldo suficiente → Allowed ────────────────────────
+    // ── Case 1: Outflow with sufficient balance -> Allowed ────────────────────────
 
     #[test]
-    fn saida_com_saldo_confortavel_e_permitida() {
+    fn outflow_with_comfortable_balance_is_allowed() {
         let input = base_input();
         let result = CashGoldenRuleValidator::validate(&input);
 
@@ -353,46 +353,46 @@ mod tests {
             CashValidationResult::Allowed { projected_balance_cents } => {
                 assert_eq!(projected_balance_cents, 90_000); // 100k - 10k
             }
-            _ => panic!("Esperava Allowed, recebeu {:?}", result),
+            _ => panic!("Expected Allowed, received {:?}", result),
         }
     }
 
-    // ── Caso 2: Saída com saldo baixo → WarningLowBalance ──────────────────
+    // ── Case 2: Outflow with low balance -> WarningLowBalance ──────────────────
 
     #[test]
-    fn saida_que_deixa_saldo_baixo_gera_warning() {
+    fn outflow_that_leaves_low_balance_generates_warning() {
         let mut input = base_input();
         input.projected_balance_before_cents = 55_000; // R$ 550,00
         input.outflow_cents = 10_000;                   // R$ 100,00
-        // Resultado: R$ 450 → abaixo do threshold de R$ 500
+        // Result: $ 450 -> below $ 500 threshold
 
         let result = CashGoldenRuleValidator::validate(&input);
 
-        assert!(result.is_allowed()); // Warning NÃO bloqueia
+        assert!(result.is_allowed()); // Warning DOES NOT block
         assert!(result.requires_alert());
         assert!(matches!(result, CashValidationResult::WarningLowBalance { .. }));
     }
 
     #[test]
-    fn saldo_exatamente_no_threshold_e_allowed() {
+    fn balance_exactly_at_threshold_is_allowed() {
         let mut input = base_input();
         input.projected_balance_before_cents = 60_000; // R$ 600
         input.outflow_cents = 10_000;                   // R$ 100
-        // Resultado: R$ 500 = exatamente no threshold
+        // Result: $ 500 = exactly at threshold
 
         let result = CashGoldenRuleValidator::validate(&input);
 
         assert!(matches!(result, CashValidationResult::Allowed { .. }));
     }
 
-    // ── Caso 3: Saída prevista sem saldo → BlockedNegativeBalance ───────────
+    // ── Case 3: Planned outflow without balance -> BlockedNegativeBalance ───────────
 
     #[test]
-    fn saida_prevista_sem_saldo_e_bloqueada() {
+    fn planned_outflow_without_balance_is_blocked() {
         let mut input = base_input();
         input.projected_balance_before_cents = 5_000;  // R$ 50
         input.outflow_cents = 10_000;                   // R$ 100
-        // Resultado: -R$ 50
+        // Result: -$ 50
 
         let result = CashGoldenRuleValidator::validate(&input);
 
@@ -406,16 +406,16 @@ mod tests {
                 assert_eq!(projected_balance_cents, -5_000);
                 assert_eq!(deficit_cents, 5_000);
             }
-            _ => panic!("Esperava BlockedNegativeBalance, recebeu {:?}", result),
+            _ => panic!("Expected BlockedNegativeBalance, received {:?}", result),
         }
     }
 
-    // ── Caso 4: Saída condicionada → SkippedNotInBaseFlow ──────────────────
+    // ── Case 4: Conditional outflow -> SkippedNotInBaseFlow ──────────────────
 
     #[test]
-    fn saida_condicionada_nao_entra_no_fluxo() {
+    fn conditional_outflow_does_not_enter_flow() {
         let mut input = base_input();
-        input.status = TransactionStatus::Condicionado;
+        input.status = TransactionStatus::Conditional;
 
         let result = CashGoldenRuleValidator::validate(&input);
 
@@ -424,9 +424,9 @@ mod tests {
     }
 
     #[test]
-    fn rascunho_ia_nao_entra_no_fluxo() {
+    fn ai_draft_does_not_enter_flow() {
         let mut input = base_input();
-        input.status = TransactionStatus::RascunhoIa;
+        input.status = TransactionStatus::AiDraft;
 
         let result = CashGoldenRuleValidator::validate(&input);
 
@@ -434,7 +434,7 @@ mod tests {
     }
 
     #[test]
-    fn shadow_only_nao_entra_no_fluxo() {
+    fn shadow_only_does_not_enter_flow() {
         let mut input = base_input();
         input.status = TransactionStatus::ShadowOnly;
 
@@ -443,12 +443,12 @@ mod tests {
         assert!(matches!(result, CashValidationResult::SkippedNotInBaseFlow));
     }
 
-    // ── Caso 5: Saída estratégica → RouteToScenario ────────────────────────
+    // ── Case 5: Strategic outflow -> RouteToScenario ────────────────────────
 
     #[test]
-    fn saida_estrategica_sem_saldo_vai_para_cenario() {
+    fn strategic_outflow_without_balance_goes_to_scenario() {
         let mut input = base_input();
-        input.priority = PriorityLevel::Estrategica;
+        input.priority = PriorityLevel::Strategic;
         input.projected_balance_before_cents = 5_000;
         input.outflow_cents = 10_000;
 
@@ -459,62 +459,62 @@ mod tests {
     }
 
     #[test]
-    fn saida_estrategica_com_saldo_suficiente_e_permitida() {
+    fn strategic_outflow_with_sufficient_balance_is_allowed() {
         let mut input = base_input();
-        input.priority = PriorityLevel::Estrategica;
-        // Com saldo suficiente, não redireciona para cenário
+        input.priority = PriorityLevel::Strategic;
+        // With sufficient balance, does not route to scenario
 
         let result = CashGoldenRuleValidator::validate(&input);
 
         assert!(result.is_allowed());
     }
 
-    // ── Caso 6: Saída crítica sem caixa → CriticalAlert ─────────────────────
+    // ── Caso 6: Saída crítica sem caixa → CriticallAlert ─────────────────────
 
     #[test]
-    fn saida_critica_sem_caixa_gera_alerta_maximo() {
+    fn critical_outflow_without_cash_generates_maximum_alert() {
         let mut input = base_input();
         input.title = "JVeiga entrada 1/2".to_string();
-        input.priority = PriorityLevel::Critica;
+        input.priority = PriorityLevel::Critical;
         input.projected_balance_before_cents = 100_000; // R$ 1.000
         input.outflow_cents = 470_000;                   // R$ 4.700
 
         let result = CashGoldenRuleValidator::validate(&input);
 
-        // CriticalAlert NÃO bloqueia (é obrigação que não pode ser sacrificada)
-        // mas exige ação imediata
+        // CriticallAlert NÃO bloqueia (é obrigação que não pode ser sacrificada)
+        // but requires immediate action
         assert!(result.is_allowed());
         assert!(result.requires_alert());
         match result {
-            CashValidationResult::CriticalAlert {
+            CashValidationResult::CriticallAlert {
                 projected_balance_cents,
                 deficit_cents,
             } => {
                 assert_eq!(projected_balance_cents, -370_000);
                 assert_eq!(deficit_cents, 370_000);
             }
-            _ => panic!("Esperava CriticalAlert, recebeu {:?}", result),
+            _ => panic!("Esperava CriticallAlert, recebeu {:?}", result),
         }
     }
 
     #[test]
-    fn saida_critica_com_saldo_e_permitida_normalmente() {
+    fn critical_outflow_with_balance_is_allowed_normally() {
         let mut input = base_input();
-        input.priority = PriorityLevel::Critica;
-        // Com saldo suficiente, não gera alerta
+        input.priority = PriorityLevel::Critical;
+        // With sufficient balance, does not generate alert
 
         let result = CashGoldenRuleValidator::validate(&input);
 
         assert!(matches!(result, CashValidationResult::Allowed { .. }));
     }
 
-    // ── Isenções: dívida / atraso / passivo ─────────────────────────────────
+    // ── Exemptions: debt / delay / liability ─────────────────────────────────
 
     #[test]
-    fn em_aberto_estrategico_e_isento() {
+    fn strategic_open_is_exempt() {
         let mut input = base_input();
-        input.status = TransactionStatus::EmAbertoEstrategico;
-        input.projected_balance_before_cents = 0; // Sem saldo
+        input.status = TransactionStatus::StrategicOpen;
+        input.projected_balance_before_cents = 0; // Without balance
 
         let result = CashGoldenRuleValidator::validate(&input);
 
@@ -526,9 +526,9 @@ mod tests {
     }
 
     #[test]
-    fn a_negociar_e_isento() {
+    fn to_negotiate_is_exempt() {
         let mut input = base_input();
-        input.status = TransactionStatus::ANegociar;
+        input.status = TransactionStatus::ToNegotiate;
         input.projected_balance_before_cents = 0;
 
         let result = CashGoldenRuleValidator::validate(&input);
@@ -538,16 +538,16 @@ mod tests {
             CashValidationResult::ExemptDebtOrControlled {
                 exemption_reason, ..
             } => {
-                assert!(matches!(exemption_reason, ExemptionReason::PassivoEmNegociacao));
+                assert!(matches!(exemption_reason, ExemptionReason::LiabilityInNegotiation));
             }
-            _ => panic!("Esperava ExemptDebtOrControlled"),
+            _ => panic!("Expected ExemptDebtOrControlled"),
         }
     }
 
     #[test]
-    fn debt_tag_divida_pf_e_isento_mesmo_sem_saldo() {
+    fn debt_tag_personal_debt_is_exempt_even_without_balance() {
         let mut input = base_input();
-        input.debt_tag = Some(DebtTag::DividaPf);
+        input.debt_tag = Some(DebtTag::PersonalDebt);
         input.projected_balance_before_cents = 0;
         input.outflow_cents = 50_000; // R$ 500
 
@@ -561,18 +561,18 @@ mod tests {
             } => {
                 assert_eq!(projected_balance_cents, -50_000);
                 match exemption_reason {
-                    ExemptionReason::DebtTag(tag) => assert_eq!(tag, "divida_pf"),
-                    _ => panic!("Esperava DebtTag"),
+                    ExemptionReason::DebtTag(tag) => assert_eq!(tag, "personal_debt"),
+                    _ => panic!("Expected DebtTag"),
                 }
             }
-            _ => panic!("Esperava ExemptDebtOrControlled"),
+            _ => panic!("Expected ExemptDebtOrControlled"),
         }
     }
 
     #[test]
-    fn debt_tag_financiamento_e_isento() {
+    fn debt_tag_financing_is_exempt() {
         let mut input = base_input();
-        input.debt_tag = Some(DebtTag::Financiamento);
+        input.debt_tag = Some(DebtTag::Financing);
         input.projected_balance_before_cents = 50_000; // R$ 500
         input.outflow_cents = 470_000;                  // R$ 4.700
 
@@ -588,7 +588,7 @@ mod tests {
     // ── Edge cases ──────────────────────────────────────────────────────────
 
     #[test]
-    fn outflow_zero_e_permitido() {
+    fn zero_outflow_is_allowed() {
         let mut input = base_input();
         input.outflow_cents = 0;
 
@@ -598,11 +598,11 @@ mod tests {
     }
 
     #[test]
-    fn saldo_exatamente_zero_apos_transacao_gera_warning() {
+    fn balance_exactly_zero_after_transaction_generates_warning() {
         let mut input = base_input();
         input.projected_balance_before_cents = 10_000; // R$ 100
         input.outflow_cents = 10_000;                   // R$ 100
-        // Resultado: R$ 0 — não negativo, mas abaixo do threshold
+        // Result: $ 0 — not negative, but below threshold
 
         let result = CashGoldenRuleValidator::validate(&input);
 
@@ -611,9 +611,9 @@ mod tests {
     }
 
     #[test]
-    fn prioridade_alta_sem_saldo_e_bloqueada() {
+    fn high_priority_without_balance_is_blocked() {
         let mut input = base_input();
-        input.priority = PriorityLevel::Alta;
+        input.priority = PriorityLevel::High;
         input.projected_balance_before_cents = 5_000;
         input.outflow_cents = 10_000;
 
@@ -627,9 +627,9 @@ mod tests {
     }
 
     #[test]
-    fn prioridade_baixa_sem_saldo_e_bloqueada() {
+    fn low_priority_without_balance_is_blocked() {
         let mut input = base_input();
-        input.priority = PriorityLevel::Baixa;
+        input.priority = PriorityLevel::Low;
         input.projected_balance_before_cents = 5_000;
         input.outflow_cents = 10_000;
 
@@ -641,7 +641,7 @@ mod tests {
     // ── to_domain_error ─────────────────────────────────────────────────────
 
     #[test]
-    fn blocked_gera_domain_error() {
+    fn blocked_generates_domain_error() {
         let mut input = base_input();
         input.projected_balance_before_cents = 5_000;
         input.outflow_cents = 10_000;
@@ -652,14 +652,14 @@ mod tests {
         assert!(error.is_some());
         let err = error.unwrap();
         let msg = err.to_string();
-        assert!(msg.contains("Regra de Ouro"));
-        assert!(msg.contains("Teste")); // título
+        assert!(msg.contains("Golden Rule"));
+        assert!(msg.contains("Test")); // title
     }
 
     #[test]
-    fn critical_gera_domain_error_com_alerta_maximo() {
+    fn critical_generates_domain_error_with_maximum_alert() {
         let mut input = base_input();
-        input.priority = PriorityLevel::Critica;
+        input.priority = PriorityLevel::Critical;
         input.projected_balance_before_cents = 5_000;
         input.outflow_cents = 10_000;
 
@@ -668,11 +668,11 @@ mod tests {
 
         assert!(error.is_some());
         let msg = error.unwrap().to_string();
-        assert!(msg.contains("ALERTA MÁXIMO"));
+        assert!(msg.contains("MAXIMUM ALERT"));
     }
 
     #[test]
-    fn allowed_nao_gera_domain_error() {
+    fn allowed_does_not_generate_domain_error() {
         let input = base_input();
         let result = CashGoldenRuleValidator::validate(&input);
         let error = CashGoldenRuleValidator::to_domain_error(&input, &result);
@@ -680,39 +680,39 @@ mod tests {
         assert!(error.is_none());
     }
 
-    // ── Formatação BRL ──────────────────────────────────────────────────────
+    // ── Currency Formatting ───────────────────────────────────────────────────
 
     #[test]
-    fn formato_brl_centavos() {
-        assert_eq!(DomainError::format_brl_cents(0), "0,00");
-        assert_eq!(DomainError::format_brl_cents(1), "0,01");
-        assert_eq!(DomainError::format_brl_cents(100), "1,00");
-        assert_eq!(DomainError::format_brl_cents(24_990), "249,90");
-        assert_eq!(DomainError::format_brl_cents(140_000), "1.400,00");
-        assert_eq!(DomainError::format_brl_cents(470_000), "4.700,00");
-        assert_eq!(DomainError::format_brl_cents(1_400_000), "14.000,00");
-        assert_eq!(DomainError::format_brl_cents(-370_000), "-3.700,00");
+    fn currency_cents_format() {
+        assert_eq!(DomainError::format_currency_cents(0), "0.00");
+        assert_eq!(DomainError::format_currency_cents(1), "0.01");
+        assert_eq!(DomainError::format_currency_cents(100), "1.00");
+        assert_eq!(DomainError::format_currency_cents(24_990), "249.90");
+        assert_eq!(DomainError::format_currency_cents(140_000), "1,400.00");
+        assert_eq!(DomainError::format_currency_cents(470_000), "4,700.00");
+        assert_eq!(DomainError::format_currency_cents(1_400_000), "14,000.00");
+        assert_eq!(DomainError::format_currency_cents(-370_000), "-3,700.00");
     }
 
-    // ── Todos os status que entram no fluxo base são validados ──────────────
+    // ── All statuses that enter the base flow are validated ──────────────
 
     #[test]
-    fn todos_status_do_fluxo_base_sao_validados() {
+    fn all_base_flow_statuses_are_validated() {
         let base_statuses = vec![
-            TransactionStatus::Realizado,
-            TransactionStatus::Previsto,
-            TransactionStatus::Programado,
-            TransactionStatus::Planejado,
-            TransactionStatus::Estimado,
-            TransactionStatus::Recorrente,
+            TransactionStatus::Realized,
+            TransactionStatus::Planned,
+            TransactionStatus::Scheduled,
+            TransactionStatus::Forecasted,
+            TransactionStatus::Estimated,
+            TransactionStatus::Recurring,
         ];
 
         for status in base_statuses {
             let input = CashRuleInput {
-                title: format!("Teste {:?}", status),
+                title: format!("Test {:?}", status),
                 valid_date: date("2026-06-15"),
                 status,
-                priority: PriorityLevel::Media,
+                priority: PriorityLevel::Medium,
                 debt_tag: None,
                 outflow_cents: 200_000,              // R$ 2.000
                 projected_balance_before_cents: 100_000, // R$ 1.000
@@ -720,10 +720,10 @@ mod tests {
 
             let result = CashGoldenRuleValidator::validate(&input);
 
-            // Todas devem ser bloqueadas (saldo insuficiente, prioridade média)
+            // All should be blocked (insufficient balance, medium priority)
             assert!(
                 result.is_blocked(),
-                "Status {:?} deveria ser bloqueado com saldo insuficiente",
+                "Status {:?} should be blocked with insufficient balance",
                 input.title
             );
         }

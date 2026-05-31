@@ -14,11 +14,11 @@ pub enum DomainError {
     #[error("realized transactions cannot be edited directly")]
     PastImmutabilityViolation,
 
-    // ── Regra de Ouro do Caixa ──────────────────────────────────────────────
+    // ── Cash Golden Rule ──────────────────────────────────────────────
 
     #[error(
-        "Regra de Ouro: saída de R$ {outflow_display} em {date} deixaria saldo negativo \
-         (projetado: R$ {projected_display}). Transação: {title}"
+        "Golden Rule: outflow of $ {outflow_display} on {date} would leave negative balance \
+         (projected: $ {projected_display}). Transaction: {title}"
     )]
     NegativeBalanceBlocked {
         title: String,
@@ -31,9 +31,9 @@ pub enum DomainError {
     },
 
     #[error(
-        "ALERTA MÁXIMO: saída CRÍTICA '{title}' de R$ {outflow_display} em {date} \
-         não tem caixa suficiente (projetado: R$ {projected_display}). \
-         Requer ação imediata!"
+        "MAXIMUM ALERT: CRITICAL outflow '{title}' of $ {outflow_display} on {date} \
+         does not have enough cash (projected: $ {projected_display}). \
+         Immediate action required!"
     )]
     NegativeBalanceCritical {
         title: String,
@@ -45,8 +45,8 @@ pub enum DomainError {
     },
 
     #[error(
-        "Saída estratégica '{title}' de R$ {outflow_display} em {date} \
-         deixaria saldo negativo. Direcionada para cenário alternativo."
+        "Strategic outflow '{title}' of $ {outflow_display} on {date} \
+         would leave negative balance. Routed to alternative scenario."
     )]
     StrategicRouteToScenario {
         title: String,
@@ -59,25 +59,25 @@ pub enum DomainError {
 }
 
 impl DomainError {
-    /// Helper para formatar centavos como "1.234,56" no padrão brasileiro.
-    pub fn format_brl_cents(cents: i64) -> String {
+    /// Helper to format cents as "1,234.56" in US standard.
+    pub fn format_currency_cents(cents: i64) -> String {
         let abs = cents.unsigned_abs();
-        let reais = abs / 100;
-        let centavos = abs % 100;
+        let dollars = abs / 100;
+        let cents_rem = abs % 100;
         let sign = if cents < 0 { "-" } else { "" };
 
-        // Separador de milhar
-        let reais_str = reais.to_string();
+        // Thousands separator
+        let dollars_str = dollars.to_string();
         let mut formatted = String::new();
-        for (i, ch) in reais_str.chars().rev().enumerate() {
+        for (i, ch) in dollars_str.chars().rev().enumerate() {
             if i > 0 && i % 3 == 0 {
-                formatted.push('.');
+                formatted.push(',');
             }
             formatted.push(ch);
         }
         let formatted: String = formatted.chars().rev().collect();
 
-        format!("{}{},{:02}", sign, formatted, centavos)
+        format!("{}{}.{:02}", sign, formatted, cents_rem)
     }
 }
 

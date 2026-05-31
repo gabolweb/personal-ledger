@@ -146,14 +146,14 @@ impl ScenarioEvent {
                     ProjectedCashImpact {
                         date: self.event_date,
                         amount_cents: *paid_amount_cents,
-                        description: format!("{} (Pagamento Parcial)", self.title),
+                        description: format!("{} (Partial Payment)", self.title),
                         is_income: self.is_income,
                     },
                     // The remaining amount is treated as conditionally pending or projected 30 days ahead
                     ProjectedCashImpact {
                         date: self.event_date + chrono::Days::new(30),
                         amount_cents: *remaining_amount_cents,
-                        description: format!("{} (Saldo Restante)", self.title),
+                        description: format!("{} (Remaining Balance)", self.title),
                         is_income: self.is_income,
                     }
                 ]

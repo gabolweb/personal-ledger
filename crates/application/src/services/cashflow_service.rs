@@ -205,7 +205,7 @@ mod tests {
 
         let d = &result[0];
         assert_eq!(d.accumulated_balance_cents, 40_000); // 50k - 10k = 40k
-        assert!(matches!(d.status, CashStatus::Aperto));
+        assert!(matches!(d.status, CashStatus::Tight));
     }
 
     /// Múltiplos lançamentos no mesmo dia somam corretamente.
@@ -228,7 +228,7 @@ mod tests {
         assert_eq!(d.daily_balance_cents, 15_010);
     }
 
-    /// asset debit = entrada em caixa (transferência recebida / saque a favor)
+    /// asset debit = cash inflow (transfer received / withdrawal in favor)
     #[tokio::test]
     async fn asset_debit_e_tratado_como_entrada() {
         let rows = vec![asset_debit_row(date("2026-06-01"), 50_000)];
@@ -242,7 +242,7 @@ mod tests {
         assert_eq!(d.outflow_cents, 0);
     }
 
-    /// asset credit = saída de caixa (pagamento de conta bancária)
+    /// asset credit = cash outflow (bank account payment)
     #[tokio::test]
     async fn asset_credit_e_tratado_como_saida() {
         let rows = vec![asset_credit_row(date("2026-06-01"), 50_000)];
@@ -256,7 +256,7 @@ mod tests {
         assert_eq!(d.outflow_cents, 50_000);
     }
 
-    /// Banco vazio = Vec vazio, sem erro.
+    /// Empty database = Empty Vec, no error.
     #[tokio::test]
     async fn periodo_sem_lancamentos_retorna_vazio() {
         let result = service(vec![])
@@ -287,7 +287,7 @@ mod tests {
             .get_daily_cashflow(any_workspace(), date("2026-06-01"), date("2026-06-01"), 0)
             .await
             .unwrap();
-        assert!(matches!(result[0].status, CashStatus::Aperto));
+        assert!(matches!(result[0].status, CashStatus::Tight));
     }
 
     #[tokio::test]
@@ -298,7 +298,7 @@ mod tests {
             .get_daily_cashflow(any_workspace(), date("2026-06-01"), date("2026-06-01"), 0)
             .await
             .unwrap();
-        assert!(matches!(result[0].status, CashStatus::Risco));
+        assert!(matches!(result[0].status, CashStatus::Risk));
     }
 
     #[tokio::test]
@@ -317,7 +317,7 @@ mod tests {
 
         let d = &result[0];
         assert_eq!(d.accumulated_balance_cents, -370_000);
-        assert!(matches!(d.status, CashStatus::Quebra));
+        assert!(matches!(d.status, CashStatus::Negative));
     }
 
     /// Ordem dos dias no resultado deve ser crescente (BTreeMap garante isso).
@@ -354,6 +354,6 @@ mod tests {
         assert_eq!(result[0].accumulated_balance_cents, 100_000);
         assert_eq!(result[1].accumulated_balance_cents, 40_000);
         assert_eq!(result[2].accumulated_balance_cents, -5_000);
-        assert!(matches!(result[2].status, CashStatus::Quebra));
+        assert!(matches!(result[2].status, CashStatus::Negative));
     }
 }

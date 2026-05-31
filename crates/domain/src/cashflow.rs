@@ -6,17 +6,17 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CashStatus {
     Ok,
-    Aperto,
-    Risco,
-    Quebra,
+    Tight,
+    Risk,
+    Negative,
 }
 
 impl CashStatus {
     pub fn from_accumulated(accumulated_cents: i64) -> Self {
         match accumulated_cents {
-            i64::MIN..=-1 => Self::Quebra,
-            0..=4_999 => Self::Risco,
-            5_000..=49_999 => Self::Aperto,
+            i64::MIN..=-1 => Self::Negative,
+            0..=4_999 => Self::Risk,
+            5_000..=49_999 => Self::Tight,
             _ => Self::Ok,
         }
     }
@@ -50,58 +50,58 @@ mod tests {
 
     // ── CashStatus::from_accumulated ─────────────────────────────────────────
     //
-    // Testa os 4 status e os limites exatos de cada faixa.
-    // Os valores de borda são os mais propensos a bug.
+    // Tests the 4 statuses and the exact limits of each range.
+    // Edge values are the most prone to bugs.
 
     #[test]
-    fn status_quebra_quando_acumulado_negativo() {
+    fn status_negative_when_accumulated_is_negative() {
         assert!(matches!(
             CashStatus::from_accumulated(-1),
-            CashStatus::Quebra
+            CashStatus::Negative
         ));
         assert!(matches!(
             CashStatus::from_accumulated(-100_000),
-            CashStatus::Quebra
+            CashStatus::Negative
         ));
         assert!(matches!(
             CashStatus::from_accumulated(i64::MIN),
-            CashStatus::Quebra
+            CashStatus::Negative
         ));
     }
 
     #[test]
-    fn status_risco_na_borda_zero() {
-        // Zero = caixa zerado, mas não negativo → RISCO
-        assert!(matches!(CashStatus::from_accumulated(0), CashStatus::Risco));
+    fn status_risk_at_zero_border() {
+        // Zero = empty cash, but not negative -> RISK
+        assert!(matches!(CashStatus::from_accumulated(0), CashStatus::Risk));
     }
 
     #[test]
-    fn status_risco_ate_4999() {
-        assert!(matches!(CashStatus::from_accumulated(1), CashStatus::Risco));
+    fn status_risk_up_to_4999() {
+        assert!(matches!(CashStatus::from_accumulated(1), CashStatus::Risk));
         assert!(matches!(
             CashStatus::from_accumulated(4_999),
-            CashStatus::Risco
+            CashStatus::Risk
         ));
     }
 
     #[test]
-    fn status_aperto_de_5000_ate_49999() {
+    fn status_tight_from_5000_to_49999() {
         assert!(matches!(
             CashStatus::from_accumulated(5_000),
-            CashStatus::Aperto
+            CashStatus::Tight
         ));
         assert!(matches!(
             CashStatus::from_accumulated(25_000),
-            CashStatus::Aperto
+            CashStatus::Tight
         ));
         assert!(matches!(
             CashStatus::from_accumulated(49_999),
-            CashStatus::Aperto
+            CashStatus::Tight
         ));
     }
 
     #[test]
-    fn status_ok_acima_de_50000() {
+    fn status_ok_above_50000() {
         assert!(matches!(
             CashStatus::from_accumulated(50_000),
             CashStatus::Ok
@@ -118,10 +118,10 @@ mod tests {
 
     // ── is_cash_inflow ───────────────────────────────────────────────────────
     //
-    // Cada teste valida uma regra de negócio isolada.
+    // Each test validates an isolated business rule.
 
     #[test]
-    fn income_credit_e_entrada() {
+    fn income_credit_is_inflow() {
         assert!(is_cash_inflow(
             &AccountType::Income,
             &LedgerDirection::Credit
@@ -129,8 +129,8 @@ mod tests {
     }
 
     #[test]
-    fn income_debit_tambem_e_entrada() {
-        // Qualquer direção em receita → entrada
+    fn income_debit_is_also_inflow() {
+        // Any direction in income -> inflow
         assert!(is_cash_inflow(
             &AccountType::Income,
             &LedgerDirection::Debit
@@ -138,14 +138,14 @@ mod tests {
     }
 
     #[test]
-    fn asset_debit_e_entrada_em_caixa() {
-        // Débito em ativo = aumento de ativo = entrada em caixa
+    fn asset_debit_is_cash_inflow() {
+        // Debit in asset = asset increase = cash inflow
         assert!(is_cash_inflow(&AccountType::Asset, &LedgerDirection::Debit));
     }
 
     #[test]
-    fn asset_credit_e_saida_de_caixa() {
-        // Crédito em ativo = diminuição de ativo = saída de caixa
+    fn asset_credit_is_cash_outflow() {
+        // Credit in asset = asset decrease = cash outflow
         assert!(!is_cash_inflow(
             &AccountType::Asset,
             &LedgerDirection::Credit
@@ -153,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    fn expense_debit_e_saida() {
+    fn expense_debit_is_outflow() {
         assert!(!is_cash_inflow(
             &AccountType::Expense,
             &LedgerDirection::Debit
@@ -161,8 +161,8 @@ mod tests {
     }
 
     #[test]
-    fn expense_credit_tambem_e_saida() {
-        // Qualquer direção em despesa → saída
+    fn expense_credit_is_also_outflow() {
+        // Any direction in expense -> outflow
         assert!(!is_cash_inflow(
             &AccountType::Expense,
             &LedgerDirection::Credit
@@ -170,8 +170,8 @@ mod tests {
     }
 
     #[test]
-    fn liability_credit_e_entrada_emprestimo_recebido() {
-        // Crédito em passivo = aumenta dívida = dinheiro entrou (ex: empréstimo recebido)
+    fn liability_credit_is_inflow_received_loan() {
+        // Credit in liability = debt increases = money received (e.g. loan received)
         assert!(is_cash_inflow(
             &AccountType::Liability,
             &LedgerDirection::Credit
@@ -179,8 +179,8 @@ mod tests {
     }
 
     #[test]
-    fn liability_debit_e_saida_pagamento_de_divida() {
-        // Débito em passivo = reduz dívida = dinheiro saiu (ex: pagamento JVeiga)
+    fn liability_debit_is_outflow_debt_payment() {
+        // Debit in liability = debt decreases = money out (e.g. payment)
         assert!(!is_cash_inflow(
             &AccountType::Liability,
             &LedgerDirection::Debit
@@ -188,7 +188,7 @@ mod tests {
     }
 
     #[test]
-    fn equity_e_sempre_saida() {
+    fn equity_is_always_outflow() {
         assert!(!is_cash_inflow(
             &AccountType::Equity,
             &LedgerDirection::Credit

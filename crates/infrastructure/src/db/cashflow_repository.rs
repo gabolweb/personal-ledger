@@ -36,12 +36,12 @@ impl CashflowRepository for PgCashflowRepository {
             WHERE t.workspace_id = $1
               AND t.valid_date BETWEEN $2 AND $3
               AND t.status IN (
-                'realizado',
-                'previsto',
-                'programado',
-                'planejado',
-                'estimado',
-                'recorrente'
+                'realized',
+                'planned',
+                'scheduled',
+                'forecasted',
+                'estimated',
+                'recurring'
               )
             ORDER BY t.valid_date ASC
             "#,

@@ -24,25 +24,25 @@ impl TransactionRepository for PgTransactionRepository {
         let mut dbtx = self.pool.begin().await?;
 
         let status_str = match tx.status {
-            TransactionStatus::Realizado => "realizado",
-            TransactionStatus::Previsto => "previsto",
-            TransactionStatus::Programado => "programado",
-            TransactionStatus::Planejado => "planejado",
-            TransactionStatus::Estimado => "estimado",
-            TransactionStatus::Recorrente => "recorrente",
-            TransactionStatus::Condicionado => "condicionado",
-            TransactionStatus::ANegociar => "a_negociar",
-            TransactionStatus::EmAbertoEstrategico => "em_aberto_estrategico",
-            TransactionStatus::RascunhoIa => "rascunho_ia",
+            TransactionStatus::Realized => "realized",
+            TransactionStatus::Planned => "planned",
+            TransactionStatus::Scheduled => "scheduled",
+            TransactionStatus::Forecasted => "forecasted",
+            TransactionStatus::Estimated => "estimated",
+            TransactionStatus::Recurring => "recurring",
+            TransactionStatus::Conditional => "conditional",
+            TransactionStatus::ToNegotiate => "to_negotiate",
+            TransactionStatus::StrategicOpen => "strategic_open",
+            TransactionStatus::AiDraft => "ai_draft",
             TransactionStatus::ShadowOnly => "shadow_only",
         };
 
         let priority_str = match tx.priority {
-            PriorityLevel::Critica => "critica",
-            PriorityLevel::Alta => "alta",
-            PriorityLevel::Media => "media",
-            PriorityLevel::Baixa => "baixa",
-            PriorityLevel::Estrategica => "estrategica",
+            PriorityLevel::Critical => "critical",
+            PriorityLevel::High => "high",
+            PriorityLevel::Medium => "medium",
+            PriorityLevel::Low => "low",
+            PriorityLevel::Strategic => "strategic",
         };
 
         let workspace_id =

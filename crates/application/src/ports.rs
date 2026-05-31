@@ -48,10 +48,10 @@ pub trait CashflowRepository: Send + Sync {
 }
 
 /// Porta para obter o saldo projetado em uma data futura.
-/// Usada pela Regra de Ouro do Caixa.
+/// Used by the Cash Golden Rule.
 #[async_trait]
 pub trait CashflowProjectionRepository: Send + Sync {
-    /// Obtém o saldo de caixa projetado para a data especificada (antes de aplicar a transação do dia).
+    /// Gets the projected cash balance for the specified date (before applying the day's transaction).
     async fn get_projected_balance_before(
         &self,
         workspace_id: Uuid,
