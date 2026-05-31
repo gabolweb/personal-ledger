@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum LedgerDirection {
     Debit,
     Credit,
@@ -30,21 +31,18 @@ impl LedgerTransaction {
             .filter(|entry| entry.direction == LedgerDirection::Debit)
             .map(|entry| entry.amount.cents())
             .sum();
-
         let credits: i64 = self
             .entries
             .iter()
             .filter(|entry| entry.direction == LedgerDirection::Credit)
             .map(|entry| entry.amount.cents())
             .sum();
-
         if debits != credits {
             return Err(DomainError::UnbalancedLedger {
                 debits_cents: debits,
                 credits_cents: credits,
             });
         }
-
         Ok(())
     }
 }

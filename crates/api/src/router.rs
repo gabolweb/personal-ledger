@@ -1,5 +1,10 @@
+use crate::handlers::create_transaction;
 use crate::state::AppState;
-use axum::{extract::State, routing::get, Json, Router};
+use axum::{
+    extract::State,
+    routing::{get, post},
+    Json, Router,
+};
 use serde_json::{json, Value};
 use tower_http::trace::TraceLayer;
 
@@ -7,6 +12,7 @@ pub fn build(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/version", get(version))
+        .route("/api/transactions", post(create_transaction))
         .with_state(state)
         .layer(TraceLayer::new_for_http())
 }

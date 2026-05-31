@@ -58,6 +58,11 @@ The database schema is mapped with support for audit logs, temporal structures, 
 *   Active endpoints:
     *   `GET /health`: Server health check status.
     *   `GET /version`: App packaging details.
+    *   `POST /api/transactions`: Creates a manual bookkeeping transaction following Hexagonal Architecture rules:
+        *   **422 Unprocessable Entity**: If debits and credits do not match (`debit != credit`).
+        *   **422 Unprocessable Entity**: If any entry amount is negative or zero (`amount <= 0`).
+        *   **404 Not Found**: If an account code provided does not exist.
+        *   **Cashflow Projection**: Evaluates the transaction status to determine if it should project into the base cash flow (`projected_in_cashflow`).
 
 ### 5. CLI Layer (`crates/cli`)
 *   Command-line utility built with **Clap** and **Tokio** to manage workspace accounts and perform operations.

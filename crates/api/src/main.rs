@@ -1,3 +1,4 @@
+mod handlers;
 mod router;
 mod state;
 
