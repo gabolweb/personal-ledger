@@ -12,3 +12,6 @@ thiserror.workspace = true
 uuid.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true }

@@ -69,8 +69,8 @@ impl EventStoreRepository for PgEventStoreRepository {
         .bind(event.aggregate_type)
         .bind(event.event_type)
         .bind(event.event_version)
-        .bind(event.payload)          // sqlx serializa serde_json::Value → JSONB
-        .bind(event.metadata)         // idem
+        .bind(event.payload) // sqlx serializa serde_json::Value → JSONB
+        .bind(event.metadata) // idem
         .bind(actor_str)
         .bind(event.actor_id)
         .execute(&self.pool)

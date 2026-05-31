@@ -61,7 +61,7 @@ async fn run_seed() -> anyhow::Result<()> {
         None => {
             let id = uuid::Uuid::new_v4();
             sqlx::query(
-                "INSERT INTO workspaces (id, name, currency, timezone) VALUES ($1, $2, $3, $4)"
+                "INSERT INTO workspaces (id, name, currency, timezone) VALUES ($1, $2, $3, $4)",
             )
             .bind(id)
             .bind("Default Workspace")
@@ -77,36 +77,131 @@ async fn run_seed() -> anyhow::Result<()> {
     // 2. Define standard account seeds
     let seeds = vec![
         // Root accounts
-        AccountSeed { code: "assets", name: "Ativos", type_str: "asset", parent_code: None },
-        AccountSeed { code: "liabilities", name: "Passivos", type_str: "liability", parent_code: None },
-        AccountSeed { code: "income", name: "Receitas", type_str: "income", parent_code: None },
-        AccountSeed { code: "expense", name: "Despesas", type_str: "expense", parent_code: None },
-        AccountSeed { code: "equity", name: "Patrimônio Líquido", type_str: "equity", parent_code: None },
-
+        AccountSeed {
+            code: "assets",
+            name: "Ativos",
+            type_str: "asset",
+            parent_code: None,
+        },
+        AccountSeed {
+            code: "liabilities",
+            name: "Passivos",
+            type_str: "liability",
+            parent_code: None,
+        },
+        AccountSeed {
+            code: "income",
+            name: "Receitas",
+            type_str: "income",
+            parent_code: None,
+        },
+        AccountSeed {
+            code: "expense",
+            name: "Despesas",
+            type_str: "expense",
+            parent_code: None,
+        },
+        AccountSeed {
+            code: "equity",
+            name: "Patrimônio Líquido",
+            type_str: "equity",
+            parent_code: None,
+        },
         // Children of assets
-        AccountSeed { code: "assets.cash", name: "Caixa", type_str: "asset", parent_code: Some("assets") },
-        AccountSeed { code: "assets.bank_pf", name: "Banco PF", type_str: "asset", parent_code: Some("assets") },
-        AccountSeed { code: "assets.bank_pj", name: "Banco PJ", type_str: "asset", parent_code: Some("assets") },
-        AccountSeed { code: "assets.receivable_pj", name: "Recebível PJ", type_str: "asset", parent_code: Some("assets") },
-
+        AccountSeed {
+            code: "assets.cash",
+            name: "Caixa",
+            type_str: "asset",
+            parent_code: Some("assets"),
+        },
+        AccountSeed {
+            code: "assets.bank_pf",
+            name: "Banco PF",
+            type_str: "asset",
+            parent_code: Some("assets"),
+        },
+        AccountSeed {
+            code: "assets.bank_pj",
+            name: "Banco PJ",
+            type_str: "asset",
+            parent_code: Some("assets"),
+        },
+        AccountSeed {
+            code: "assets.receivable_pj",
+            name: "Recebível PJ",
+            type_str: "asset",
+            parent_code: Some("assets"),
+        },
         // Children of liabilities
-        AccountSeed { code: "liabilities.das_payable", name: "DAS a Pagar", type_str: "liability", parent_code: Some("liabilities") },
-        AccountSeed { code: "liabilities.inss_payable", name: "INSS a Pagar", type_str: "liability", parent_code: Some("liabilities") },
-        AccountSeed { code: "liabilities.contadev_payable", name: "Contabilidade a Pagar", type_str: "liability", parent_code: Some("liabilities") },
-
+        AccountSeed {
+            code: "liabilities.das_payable",
+            name: "DAS a Pagar",
+            type_str: "liability",
+            parent_code: Some("liabilities"),
+        },
+        AccountSeed {
+            code: "liabilities.inss_payable",
+            name: "INSS a Pagar",
+            type_str: "liability",
+            parent_code: Some("liabilities"),
+        },
+        AccountSeed {
+            code: "liabilities.contadev_payable",
+            name: "Contabilidade a Pagar",
+            type_str: "liability",
+            parent_code: Some("liabilities"),
+        },
         // Children of income
-        AccountSeed { code: "income.pj_gross", name: "Faturamento PJ", type_str: "income", parent_code: Some("income") },
-        AccountSeed { code: "income.hotel_pf", name: "Hospedagem PF", type_str: "income", parent_code: Some("income") },
-
+        AccountSeed {
+            code: "income.pj_gross",
+            name: "Faturamento PJ",
+            type_str: "income",
+            parent_code: Some("income"),
+        },
+        AccountSeed {
+            code: "income.hotel_pf",
+            name: "Hospedagem PF",
+            type_str: "income",
+            parent_code: Some("income"),
+        },
         // Children of expense
-        AccountSeed { code: "expense.transport", name: "Transporte", type_str: "expense", parent_code: Some("expense") },
-        AccountSeed { code: "expense.food", name: "Alimentação", type_str: "expense", parent_code: Some("expense") },
-        AccountSeed { code: "expense.rent", name: "Aluguel", type_str: "expense", parent_code: Some("expense") },
-        AccountSeed { code: "expense.operational_pj", name: "Operacional PJ", type_str: "expense", parent_code: Some("expense") },
-        AccountSeed { code: "expense.leisure", name: "Lazer", type_str: "expense", parent_code: Some("expense") },
-
+        AccountSeed {
+            code: "expense.transport",
+            name: "Transporte",
+            type_str: "expense",
+            parent_code: Some("expense"),
+        },
+        AccountSeed {
+            code: "expense.food",
+            name: "Alimentação",
+            type_str: "expense",
+            parent_code: Some("expense"),
+        },
+        AccountSeed {
+            code: "expense.rent",
+            name: "Aluguel",
+            type_str: "expense",
+            parent_code: Some("expense"),
+        },
+        AccountSeed {
+            code: "expense.operational_pj",
+            name: "Operacional PJ",
+            type_str: "expense",
+            parent_code: Some("expense"),
+        },
+        AccountSeed {
+            code: "expense.leisure",
+            name: "Lazer",
+            type_str: "expense",
+            parent_code: Some("expense"),
+        },
         // Children of equity
-        AccountSeed { code: "equity.initial_balance", name: "Saldo Inicial", type_str: "equity", parent_code: Some("equity") },
+        AccountSeed {
+            code: "equity.initial_balance",
+            name: "Saldo Inicial",
+            type_str: "equity",
+            parent_code: Some("equity"),
+        },
     ];
 
     // 3. Insert seeds
@@ -122,21 +217,28 @@ async fn run_seed() -> anyhow::Result<()> {
         let id = match existing {
             Some(row) => {
                 let existing_id: uuid::Uuid = row.get("id");
-                println!("Account already exists: {} (ID: {})", seed.code, existing_id);
+                println!(
+                    "Account already exists: {} (ID: {})",
+                    seed.code, existing_id
+                );
                 existing_id
             }
             None => {
                 let id = uuid::Uuid::new_v4();
                 let parent_id = match seed.parent_code {
                     Some(pc) => Some(*code_to_id.get(pc).ok_or_else(|| {
-                        anyhow::anyhow!("Parent code {} not found in map for seed {}", pc, seed.code)
+                        anyhow::anyhow!(
+                            "Parent code {} not found in map for seed {}",
+                            pc,
+                            seed.code
+                        )
                     })?),
                     None => None,
                 };
 
                 sqlx::query(
                     "INSERT INTO accounts (id, workspace_id, code, name, type, parent_id)
-                     VALUES ($1, $2, $3, $4, $5::account_type, $6)"
+                     VALUES ($1, $2, $3, $4, $5::account_type, $6)",
                 )
                 .bind(id)
                 .bind(workspace_id)

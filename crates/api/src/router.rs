@@ -1,4 +1,4 @@
-use crate::handlers::create_transaction;
+use crate::handlers::{create_transaction, get_daily_cashflow};
 use crate::state::AppState;
 use axum::{
     extract::State,
@@ -13,6 +13,7 @@ pub fn build(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/version", get(version))
         .route("/api/transactions", post(create_transaction))
+        .route("/api/cashflow/daily", get(get_daily_cashflow))
         .with_state(state)
         .layer(TraceLayer::new_for_http())
 }

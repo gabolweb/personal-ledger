@@ -1,4 +1,7 @@
 use async_trait::async_trait;
+use chrono::NaiveDate;
+use finance_domain::AccountType;
+use finance_domain::LedgerDirection;
 use finance_domain::{DomainEvent, LedgerEntry, Transaction};
 use uuid::Uuid;
 
@@ -25,4 +28,21 @@ pub trait TransactionRepository: Send + Sync {
 pub trait EventStoreRepository: Send + Sync {
     /// Persiste um único evento de domínio.
     async fn append_event(&self, event: DomainEvent) -> anyhow::Result<()>;
+}
+
+pub struct CashflowRow {
+    pub valid_date: NaiveDate,
+    pub direction: LedgerDirection,
+    pub amount_cents: i64,
+    pub account_type: AccountType,
+}
+
+#[async_trait]
+pub trait CashflowRepository: Send + Sync {
+    async fn fetch_cashflow_rows(
+        &self,
+        workspace_id: Uuid,
+        start: NaiveDate,
+        end: NaiveDate,
+    ) -> anyhow::Result<Vec<CashflowRow>>;
 }

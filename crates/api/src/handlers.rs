@@ -1,9 +1,11 @@
-use axum::{extract::State, http::StatusCode, Json};
+use axum::{extract::Query, extract::State, http::StatusCode, Json};
 use chrono::NaiveDate;
+use finance_application::services::cashflow_service::CashflowQueryService;
 use finance_application::services::transaction_service::{
     CreateEntryCommand, CreateTransactionCommand, TransactionService,
 };
 use finance_domain::{LedgerDirection, PriorityLevel, TransactionStatus};
+use finance_infrastructure::PgCashflowRepository;
 use finance_infrastructure::{PgEventStoreRepository, PgTransactionRepository};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -48,16 +50,15 @@ pub async fn create_transaction(
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let pool = &state.pool;
 
-    let workspace_row =
-        sqlx::query!("SELECT id FROM workspaces ORDER BY created_at LIMIT 1")
-            .fetch_one(pool)
-            .await
-            .map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": format!("Failed to fetch workspace: {e}") })),
-                )
-            })?;
+    let workspace_row = sqlx::query!("SELECT id FROM workspaces ORDER BY created_at LIMIT 1")
+        .fetch_one(pool)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("Failed to fetch workspace: {e}") })),
+            )
+        })?;
     let workspace_id = workspace_row.id;
 
     let mut command_entries = Vec::with_capacity(payload.entries.len());
@@ -135,12 +136,55 @@ pub async fn create_transaction(
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub struct DailyCashflowParams {
+    pub start: NaiveDate,
+    pub end: NaiveDate,
+    #[serde(default)]
+    pub initial_balance_cents: i64,
+}
+
+pub async fn get_daily_cashflow(
+    State(state): State<AppState>,
+    Query(params): Query<DailyCashflowParams>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let pool = &state.pool;
+
+    let workspace_row = sqlx::query!("SELECT id FROM workspaces ORDER BY created_at LIMIT 1")
+        .fetch_one(pool)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("Failed to fetch workspace: {e}") })),
+            )
+        })?;
+
+    let repository = PgCashflowRepository::new(pool.clone());
+    let service = CashflowQueryService::new(repository);
+
+    match service
+        .get_daily_cashflow(
+            workspace_row.id,
+            params.start,
+            params.end,
+            params.initial_balance_cents,
+        )
+        .await
+    {
+        Ok(cashflow) => Ok((StatusCode::OK, Json(json!(cashflow)))),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )),
+    }
+}
+
 // ----------------------------------------------------
 // Tests
 // ----------------------------------------------------
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::{router, state::AppState};
     use axum::{
         body::Body,
@@ -153,13 +197,13 @@ mod tests {
     async fn setup_app() -> axum::Router {
         // Load env for database URL
         dotenvy::dotenv().ok();
-        let database_url = std::env::var("DATABASE_URL")
-            .expect("DATABASE_URL must be set for tests");
-        
+        let database_url =
+            std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for tests");
+
         let pool = sqlx::PgPool::connect(&database_url)
             .await
             .expect("Failed to connect to db");
-        
+
         router::build(AppState { pool })
     }
 
