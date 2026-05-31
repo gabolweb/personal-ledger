@@ -65,7 +65,7 @@ pub async fn create_transaction(
 
     for entry in payload.entries {
         let account_row = sqlx::query!(
-            "SELECT id FROM accounts WHERE workspace_id = $1 AND code = $2",
+            r#"SELECT id, type AS "account_type: String" FROM accounts WHERE workspace_id = $1 AND code = $2"#,
             workspace_id,
             entry.account_code
         )
@@ -78,8 +78,23 @@ pub async fn create_transaction(
             )
         })?;
 
-        let account_id = match account_row {
-            Some(row) => row.id,
+        let (account_id, account_type) = match account_row {
+            Some(row) => {
+                let acc_type = match row.account_type.as_str() {
+                    "asset" => finance_domain::AccountType::Asset,
+                    "liability" => finance_domain::AccountType::Liability,
+                    "income" => finance_domain::AccountType::Income,
+                    "expense" => finance_domain::AccountType::Expense,
+                    "equity" => finance_domain::AccountType::Equity,
+                    _ => {
+                        return Err((
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"error" : format!("Invalid account type in database for code '{}'", entry.account_code) })),
+                        ));
+                    }
+                };
+                (row.id, acc_type)
+            }
             None => {
                 return Err((
                     StatusCode::NOT_FOUND,
@@ -91,6 +106,7 @@ pub async fn create_transaction(
 
         command_entries.push(CreateEntryCommand {
             account_id,
+            account_type,
             direction: entry.direction,
             amount_cents: entry.amount_cents,
         });
@@ -102,6 +118,7 @@ pub async fn create_transaction(
         status: payload.status.clone(),
         priority: payload.priority,
         valid_date: payload.valid_date,
+        debt_tag: None, // Futuramente, isso poderá vir do payload
         entries: command_entries,
         // workspace_id é necessário para que o event_store saiba a qual
         // workspace o evento pertence (isolamento multi-tenant)
@@ -110,7 +127,8 @@ pub async fn create_transaction(
 
     let repository = PgTransactionRepository::new(pool.clone());
     let event_store = PgEventStoreRepository::new(pool.clone());
-    let service = TransactionService::new(repository, event_store);
+    let projection = PgCashflowRepository::new(pool.clone());
+    let service = TransactionService::new(repository, event_store, projection);
 
     match service.execute(command).await {
         Ok(result) => Ok((
@@ -123,8 +141,12 @@ pub async fn create_transaction(
             })),
         )),
         Err(e) => {
-            let status = if e.to_string().contains("money amount must be positive")
-                || e.to_string().contains("unbalanced")
+            let err_msg = e.to_string();
+            let status = if err_msg.contains("money amount must be positive")
+                || err_msg.contains("unbalanced")
+                || err_msg.contains("Regra de Ouro")
+                || err_msg.contains("ALERTA MÁXIMO")
+                || err_msg.contains("cenário alternativo")
             {
                 StatusCode::UNPROCESSABLE_ENTITY
             } else {
@@ -243,7 +265,11 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(response.status(), StatusCode::CREATED);
+        let status = response.status();
+        let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        println!("Response: {:?}", String::from_utf8_lossy(&body_bytes));
+
+        assert_eq!(status, StatusCode::CREATED);
     }
 
     #[tokio::test]

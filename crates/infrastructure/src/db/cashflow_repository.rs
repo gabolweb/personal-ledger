@@ -81,3 +81,36 @@ impl CashflowRepository for PgCashflowRepository {
         Ok(cashflow_rows)
     }
 }
+
+#[async_trait]
+impl finance_application::ports::CashflowProjectionRepository for PgCashflowRepository {
+    async fn get_projected_balance_before(
+        &self,
+        workspace_id: Uuid,
+        date: NaiveDate,
+    ) -> anyhow::Result<i64> {
+        // Para o MVP, buscamos todos os lançamentos desde o início até a data (inclusive)
+        // e calculamos o saldo base.
+        // No futuro, isso pode ser otimizado com snapshots ou consultas agregadas.
+        use finance_application::ports::CashflowRepository;
+        let rows = self
+            .fetch_cashflow_rows(
+                workspace_id,
+                NaiveDate::from_ymd_opt(2000, 1, 1).unwrap(), // arbitrary old date
+                date,
+            )
+            .await?;
+
+        let mut balance = 0_i64;
+        for row in rows {
+            if finance_domain::is_cash_inflow(&row.account_type, &row.direction) {
+                balance += row.amount_cents;
+            } else {
+                balance -= row.amount_cents;
+            }
+        }
+
+        Ok(balance)
+    }
+}
+

@@ -31,6 +31,7 @@ impl TransactionRepository for PgTransactionRepository {
             TransactionStatus::Estimado => "estimado",
             TransactionStatus::Recorrente => "recorrente",
             TransactionStatus::Condicionado => "condicionado",
+            TransactionStatus::ANegociar => "a_negociar",
             TransactionStatus::EmAbertoEstrategico => "em_aberto_estrategico",
             TransactionStatus::RascunhoIa => "rascunho_ia",
             TransactionStatus::ShadowOnly => "shadow_only",

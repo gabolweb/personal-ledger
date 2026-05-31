@@ -46,3 +46,15 @@ pub trait CashflowRepository: Send + Sync {
         end: NaiveDate,
     ) -> anyhow::Result<Vec<CashflowRow>>;
 }
+
+/// Porta para obter o saldo projetado em uma data futura.
+/// Usada pela Regra de Ouro do Caixa.
+#[async_trait]
+pub trait CashflowProjectionRepository: Send + Sync {
+    /// Obtém o saldo de caixa projetado para a data especificada (antes de aplicar a transação do dia).
+    async fn get_projected_balance_before(
+        &self,
+        workspace_id: Uuid,
+        date: NaiveDate,
+    ) -> anyhow::Result<i64>;
+}
