@@ -15,6 +15,8 @@ pub fn build(state: AppState) -> Router {
         .route("/api/transactions", post(create_transaction))
         .route("/api/cashflow/daily", get(get_daily_cashflow))
         .route("/api/scenarios/{id}/simulate", post(crate::handlers::simulate_scenario))
+        .route("/api/ai/context", get(crate::handlers::get_ai_context))
+        .route("/api/ai/chat", post(crate::handlers::post_ai_chat))
         .with_state(state)
         .layer(TraceLayer::new_for_http())
 }

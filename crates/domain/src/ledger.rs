@@ -46,3 +46,53 @@ impl LedgerTransaction {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Money;
+
+    #[test]
+    fn balanced_ledger_should_pass() {
+        let transaction = LedgerTransaction {
+            transaction_id: Uuid::new_v4(),
+            entries: vec![
+                LedgerEntry {
+                    account_id: Uuid::new_v4(),
+                    direction: LedgerDirection::Debit,
+                    amount: Money::from_cents(100).unwrap(),
+                    memo: None,
+                },
+                LedgerEntry {
+                    account_id: Uuid::new_v4(),
+                    direction: LedgerDirection::Credit,
+                    amount: Money::from_cents(100).unwrap(),
+                    memo: None,
+                },
+            ],
+        };
+        assert!(transaction.validate_balanced().is_ok());
+    }
+
+    #[test]
+    fn unbalanced_ledger_should_fail() {
+        let transaction = LedgerTransaction {
+            transaction_id: Uuid::new_v4(),
+            entries: vec![
+                LedgerEntry {
+                    account_id: Uuid::new_v4(),
+                    direction: LedgerDirection::Debit,
+                    amount: Money::from_cents(100).unwrap(),
+                    memo: None,
+                },
+                LedgerEntry {
+                    account_id: Uuid::new_v4(),
+                    direction: LedgerDirection::Credit,
+                    amount: Money::from_cents(90).unwrap(),
+                    memo: None,
+                },
+            ],
+        };
+        assert!(transaction.validate_balanced().is_err());
+    }
+}

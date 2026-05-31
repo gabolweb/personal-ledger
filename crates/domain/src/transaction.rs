@@ -104,3 +104,14 @@ impl PriorityLevel {
         matches!(self, Self::Estrategica)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conditioned_transaction_should_not_enter_base_cashflow() {
+        assert!(!TransactionStatus::Condicionado.enters_base_cashflow());
+    }
+}
+

@@ -8,7 +8,7 @@ use finance_domain::{LedgerDirection, PriorityLevel, TransactionStatus};
 use finance_infrastructure::PgCashflowRepository;
 use finance_infrastructure::{PgEventStoreRepository, PgTransactionRepository};
 use finance_application::services::scenario_service::ScenarioService;
-use finance_domain::{ScenarioEvent, SimulationResult};
+use finance_domain::ScenarioEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -482,3 +482,75 @@ mod tests {
         assert_eq!(result["break_amount_cents"], -400000);
     }
 }
+
+// ----------------------------------------------------
+// AI Handlers
+// ----------------------------------------------------
+#[derive(Debug, Serialize)]
+pub struct AiContextResponse {
+    pub current_month: String,
+    pub cash_status: String,
+    pub available_cash_today: i64,
+    pub minimum_daily_balance_next_30_days: i64,
+    pub critical_obligations: Vec<String>,
+    pub risk_notes: Vec<String>,
+}
+
+pub async fn get_ai_context(
+    State(_state): State<AppState>,
+) -> Result<(StatusCode, Json<AiContextResponse>), (StatusCode, Json<Value>)> {
+    // Retorna o cenário base/mock conforme exigido na Etapa 8
+    let response = AiContextResponse {
+        current_month: "2026-06".to_string(),
+        cash_status: "APERTO".to_string(),
+        available_cash_today: 107633, // Representado em centavos
+        minimum_daily_balance_next_30_days: 25133,
+        critical_obligations: vec![
+            "JVeiga entrada 1/2 - R$ 4.700 - 20/06/2026".to_string(),
+            "ContaDev junho - R$ 249,90 - 15/06/2026".to_string(),
+        ],
+        risk_notes: vec![
+            "Junho consome quase todo caixa".to_string(),
+            "Viagem Rio está condicionada e fora do fluxo".to_string(),
+        ],
+    };
+
+    Ok((StatusCode::OK, Json(response)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AiChatRequest {
+    pub message: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AiChatResponse {
+    pub response: String,
+    pub tools_called: Vec<String>,
+}
+
+pub async fn post_ai_chat(
+    State(_state): State<AppState>,
+    Json(payload): Json<AiChatRequest>,
+) -> Result<(StatusCode, Json<AiChatResponse>), (StatusCode, Json<Value>)> {
+    // Nesta etapa inicial, a IA apenas lê e explica (não escreve no banco real de forma livre).
+    // Aqui simularíamos a chamada ao LLM (OpenAI) passando as ferramentas seguras permitidas:
+    // - get_current_cash_position
+    // - get_daily_cashflow
+    // - simulate_expense
+    // - create_shadow_scenario
+    
+    let mock_reply = format!(
+        "Entendi sua mensagem: '{}'. No momento estou apenas analisando o contexto atual usando minhas ferramentas de leitura. Constato que o caixa de junho está em status APERTO.",
+        payload.message
+    );
+
+    let response = AiChatResponse {
+        response: mock_reply,
+        // Mock de quais ferramentas o agente 'decidiu' chamar para dar a resposta
+        tools_called: vec!["get_current_cash_position".to_string()],
+    };
+
+    Ok((StatusCode::OK, Json(response)))
+}
+
