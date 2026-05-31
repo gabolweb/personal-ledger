@@ -9,6 +9,26 @@ pub enum LedgerDirection {
     Credit,
 }
 
+impl std::fmt::Display for LedgerDirection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Debit => "debit",
+            Self::Credit => "credit",
+        })
+    }
+}
+
+impl std::str::FromStr for LedgerDirection {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "debit" => Ok(Self::Debit),
+            "credit" => Ok(Self::Credit),
+            other => Err(format!("unknown ledger direction: {other}")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LedgerEntry {
     pub account_id: Uuid,

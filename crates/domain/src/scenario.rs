@@ -158,13 +158,56 @@ impl ScenarioEvent {
                     }
                 ]
             }
-            // Other complex strategies fallback to immediate for now
-            _ => vec![ProjectedCashImpact {
-                date: self.event_date,
-                amount_cents: self.amount_cents,
-                description: format!("{} (Fallback to Immediate)", self.title),
-                is_income: self.is_income,
-            }],
+            // ── Strategies not yet fully expanded ──────────────────────────────────
+            // Each variant is listed explicitly so that adding a new SettlementStrategy
+            // in the future causes a compile error here, forcing the developer to
+            // decide how it should be expanded — never silently falls through.
+            SettlementStrategy::Conditional { condition, .. } => {
+                // Conditional impacts are not deterministic — treated as immediate
+                // with a note in the description for audit purposes.
+                vec![ProjectedCashImpact {
+                    date: self.event_date,
+                    amount_cents: self.amount_cents,
+                    description: format!("{} (Conditional: {})", self.title, condition),
+                    is_income: self.is_income,
+                }]
+            }
+            SettlementStrategy::ProbabilityWeighted { probability } => {
+                // Weight the amount by the probability for planning purposes.
+                let weighted = (self.amount_cents as f64 * (*probability as f64)) as i64;
+                vec![ProjectedCashImpact {
+                    date: self.event_date,
+                    amount_cents: weighted,
+                    description: format!("{} (Probability-weighted: {:.0}%)", self.title, probability * 100.0),
+                    is_income: self.is_income,
+                }]
+            }
+            SettlementStrategy::DebtRenegotiation { negotiated_amount_cents, installments, .. } => {
+                // Treat as equal installments of the negotiated amount.
+                let per_installment = negotiated_amount_cents / (*installments as i64);
+                let mut impacts = Vec::new();
+                for i in 0..*installments {
+                    impacts.push(ProjectedCashImpact {
+                        date: self.event_date + chrono::Months::new(i),
+                        amount_cents: per_installment,
+                        description: format!("{} (Renegotiated {}/{})", self.title, i + 1, installments),
+                        is_income: self.is_income,
+                    });
+                }
+                impacts
+            }
+            SettlementStrategy::Provisioned { start_date, target_date } => {
+                // Provisioned: spread evenly between start and target date.
+                // For simplicity in MVP, emit a single impact at target date.
+                let _ = start_date; // suppress unused warning — used for context only
+                vec![ProjectedCashImpact {
+                    date: *target_date,
+                    amount_cents: self.amount_cents,
+                    description: format!("{} (Provisioned by {})", self.title, target_date),
+                    is_income: self.is_income,
+                }]
+            }
+
         }
     }
 }

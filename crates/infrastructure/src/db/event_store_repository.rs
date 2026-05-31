@@ -3,14 +3,15 @@ use finance_application::ports::EventStoreRepository;
 use finance_domain::{ActorType, DomainEvent};
 use sqlx::PgPool;
 
-/// Implementação PostgreSQL da porta EventStoreRepository.
+/// PostgreSQL implementation of the EventStoreRepository port.
 ///
-/// Grava eventos no formato:
-///   INSERT INTO event_store (id, workspace_id, aggregate_id, ...)
+/// Appends a single domain event to the `event_store` table.
 ///
-/// Each field of the DomainEvent maps directly to a column.
-/// O payload e metadata ficam como JSONB — o Postgres indexa e consulta
-/// eficientemente, e a IA pode ler diretamente no futuro.
+/// ## Note on atomicity
+/// For `transaction_created` events, the event is written inside the same DB
+/// transaction as the financial data by `PgTransactionRepository` — this repository
+/// is intended for standalone event appends (e.g., status changes, scenario events)
+/// where a separate event is needed outside a transaction boundary.
 pub struct PgEventStoreRepository {
     pool: PgPool,
 }

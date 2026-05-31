@@ -58,32 +58,23 @@ impl TransactionStatus {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Transaction {
-    pub id: Uuid,
-    pub title: String,
-    pub category: String,
-    pub status: TransactionStatus,
-    pub priority: PriorityLevel,
-    pub valid_date: NaiveDate,
-    /// Accounting category that identifies if it's debt/renegotiated liability.
-    /// Examples: "personal_debt", "renegotiated_liability", "controlled_delay".
-    pub debt_tag: Option<DebtTag>,
-}
-
-/// Classifies transactions that represent special obligations
-/// exempt from the Cash Golden Rule.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum DebtTag {
-    /// Personal Debt (e.g. Bradesco, Recovery, Claro, Nubank)
-    PersonalDebt,
-    /// Renegotiated liability with a new schedule
-    RenegotiatedLiability,
-    /// Controlled delay — strategic decision to delay payment
-    ControlledDelay,
-    /// Financing with fixed installments (e.g. Caixa, JVeiga)
-    Financing,
+impl std::fmt::Display for TransactionStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            Self::Realized => "realized",
+            Self::Planned => "planned",
+            Self::Scheduled => "scheduled",
+            Self::Forecasted => "forecasted",
+            Self::Estimated => "estimated",
+            Self::Recurring => "recurring",
+            Self::Conditional => "conditional",
+            Self::ToNegotiate => "to_negotiate",
+            Self::StrategicOpen => "strategic_open",
+            Self::AiDraft => "ai_draft",
+            Self::ShadowOnly => "shadow_only",
+        };
+        f.write_str(s)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -105,6 +96,50 @@ impl PriorityLevel {
     }
 }
 
+impl std::fmt::Display for PriorityLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            Self::Critical => "critical",
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Low => "low",
+            Self::Strategic => "strategic",
+        };
+        f.write_str(s)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Transaction {
+    pub id: Uuid,
+    /// Workspace this transaction belongs to (multi-tenant isolation).
+    pub workspace_id: Uuid,
+    pub title: String,
+    pub category: String,
+    pub status: TransactionStatus,
+    pub priority: PriorityLevel,
+    pub valid_date: NaiveDate,
+    /// Accounting category that identifies if it's debt/renegotiated liability.
+    /// Examples: "personal_debt", "renegotiated_liability", "controlled_delay".
+    pub debt_tag: Option<DebtTag>,
+}
+
+
+/// Classifies transactions that represent special obligations
+/// exempt from the Cash Golden Rule.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DebtTag {
+    /// Personal Debt (e.g. Bradesco, Recovery, Claro, Nubank)
+    PersonalDebt,
+    /// Renegotiated liability with a new schedule
+    RenegotiatedLiability,
+    /// Controlled delay — strategic decision to delay payment
+    ControlledDelay,
+    /// Financing with fixed installments (e.g. Caixa, JVeiga)
+    Financing,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,5 +148,19 @@ mod tests {
     fn conditioned_transaction_should_not_enter_base_cashflow() {
         assert!(!TransactionStatus::Conditional.enters_base_cashflow());
     }
-}
 
+    #[test]
+    fn status_display_matches_db_enum() {
+        assert_eq!(TransactionStatus::Realized.to_string(), "realized");
+        assert_eq!(TransactionStatus::ToNegotiate.to_string(), "to_negotiate");
+        assert_eq!(TransactionStatus::StrategicOpen.to_string(), "strategic_open");
+        assert_eq!(TransactionStatus::AiDraft.to_string(), "ai_draft");
+        assert_eq!(TransactionStatus::ShadowOnly.to_string(), "shadow_only");
+    }
+
+    #[test]
+    fn priority_display_matches_db_enum() {
+        assert_eq!(PriorityLevel::Critical.to_string(), "critical");
+        assert_eq!(PriorityLevel::Strategic.to_string(), "strategic");
+    }
+}

@@ -10,7 +10,7 @@ impl AppConfig {
 
         Ok(Self {
             database_url: std::env::var("DATABASE_URL")?,
-            bind_addr: std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0:3000".to_string()),
+            bind_addr: std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string()),
         })
     }
 }

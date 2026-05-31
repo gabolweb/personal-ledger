@@ -13,7 +13,7 @@
 //! | Saída prevista sem saldo       | `BlockedNegativeBalance`       |
 //! | Saída condicionada             | `SkippedNotInBaseFlow`         |
 //! | Saída estratégica atrasável    | `RouteToScenario`              |
-//! | Saída crítica sem caixa        | `CriticallAlert`                |
+//! | Saída crítica sem caixa        | `CriticalAlert`                 |
 //! | Saída com saldo baixo          | `WarningLowBalance`            |
 //! | Isenção (dívida/atraso/passivo)| `ExemptDebtOrControlled`       |
 
@@ -50,7 +50,7 @@ pub enum CashValidationResult {
     /// CRITICAL outflow (JVeiga, Caixa, NF, taxes) without cash — MAXIMUM ALERT.
     /// Does not block automatically (it is an obligation that cannot be sacrificed),
     /// but generates alert at the highest level for immediate action.
-    CriticallAlert {
+    CriticalAlert {
         projected_balance_cents: i64,
         deficit_cents: i64,
     },
@@ -93,7 +93,7 @@ impl CashValidationResult {
             self,
             Self::Allowed { .. }
                 | Self::WarningLowBalance { .. }
-                | Self::CriticallAlert { .. }
+                | Self::CriticalAlert { .. }
                 | Self::ExemptDebtOrControlled { .. }
                 | Self::SkippedNotInBaseFlow
         )
@@ -112,7 +112,7 @@ impl CashValidationResult {
         matches!(
             self,
             Self::WarningLowBalance { .. }
-                | Self::CriticallAlert { .. }
+                | Self::CriticalAlert { .. }
                 | Self::RouteToScenario { .. }
                 | Self::BlockedNegativeBalance { .. }
         )
@@ -259,7 +259,7 @@ impl CashGoldenRuleValidator {
 
         // Critical -> maximum alert (cannot be sacrificed without explicit action)
         if input.priority == PriorityLevel::Critical {
-            return CashValidationResult::CriticallAlert {
+            return CashValidationResult::CriticalAlert {
                 projected_balance_cents: projected_after,
                 deficit_cents,
             };
@@ -291,7 +291,7 @@ impl CashGoldenRuleValidator {
                     projected_display,
                 })
             }
-            CashValidationResult::CriticallAlert { .. } => {
+            CashValidationResult::CriticalAlert { .. } => {
                 Some(DomainError::NegativeBalanceCritical {
                     title: input.title.clone(),
                     date: date_str,
@@ -481,19 +481,19 @@ mod tests {
 
         let result = CashGoldenRuleValidator::validate(&input);
 
-        // CriticallAlert NÃO bloqueia (é obrigação que não pode ser sacrificada)
+        // CriticalAlert does NOT block (it is an obligation that cannot be sacrificed)
         // but requires immediate action
         assert!(result.is_allowed());
         assert!(result.requires_alert());
         match result {
-            CashValidationResult::CriticallAlert {
+            CashValidationResult::CriticalAlert {
                 projected_balance_cents,
                 deficit_cents,
             } => {
                 assert_eq!(projected_balance_cents, -370_000);
                 assert_eq!(deficit_cents, 370_000);
             }
-            _ => panic!("Esperava CriticallAlert, recebeu {:?}", result),
+            _ => panic!("Expected CriticalAlert, received {:?}", result),
         }
     }
 

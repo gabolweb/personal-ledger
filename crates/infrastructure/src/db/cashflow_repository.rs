@@ -1,8 +1,9 @@
 use async_trait::async_trait;
 use chrono::NaiveDate;
-use finance_application::ports::{CashflowRepository, CashflowRow};
-use finance_domain::{AccountType, LedgerDirection};
+use finance_application::ports::{CashflowProjectionRepository, CashflowRepository, CashflowRow};
+use finance_domain::{is_cash_inflow, AccountType, LedgerDirection};
 use sqlx::PgPool;
+use std::str::FromStr;
 use uuid::Uuid;
 
 pub struct PgCashflowRepository {
@@ -55,20 +56,11 @@ impl CashflowRepository for PgCashflowRepository {
         let cashflow_rows = rows
             .into_iter()
             .map(|row| {
-                let direction = match row.direction.as_str() {
-                    "debit" => LedgerDirection::Debit,
-                    "credit" => LedgerDirection::Credit,
-                    other => anyhow::bail!("unknown direction: {other}"),
-                };
-
-                let account_type = match row.account_type.as_str() {
-                    "asset" => AccountType::Asset,
-                    "liability" => AccountType::Liability,
-                    "income" => AccountType::Income,
-                    "expense" => AccountType::Expense,
-                    "equity" => AccountType::Equity,
-                    other => anyhow::bail!("unknown account type: {other}"),
-                };
+                // Use FromStr — single source of truth from domain definitions.
+                let direction = LedgerDirection::from_str(&row.direction)
+                    .map_err(|e| anyhow::anyhow!(e))?;
+                let account_type = AccountType::from_str(&row.account_type)
+                    .map_err(|e| anyhow::anyhow!(e))?;
 
                 Ok(CashflowRow {
                     valid_date: row.valid_date,
@@ -83,34 +75,31 @@ impl CashflowRepository for PgCashflowRepository {
 }
 
 #[async_trait]
-impl finance_application::ports::CashflowProjectionRepository for PgCashflowRepository {
+impl CashflowProjectionRepository for PgCashflowRepository {
     async fn get_projected_balance_before(
         &self,
         workspace_id: Uuid,
         date: NaiveDate,
     ) -> anyhow::Result<i64> {
-        // Para o MVP, buscamos todos os lançamentos desde o início até a data (inclusive)
-        // e calculamos o saldo base.
-        // No futuro, isso pode ser otimizado com snapshots ou consultas agregadas.
-        use finance_application::ports::CashflowRepository;
+        // For the MVP, fetch all entries from the beginning up to and including the date
+        // and compute the running balance.
+        // Future optimization: use snapshots or a single SQL SUM aggregate.
         let rows = self
             .fetch_cashflow_rows(
                 workspace_id,
-                NaiveDate::from_ymd_opt(2000, 1, 1).unwrap(), // arbitrary old date
+                NaiveDate::from_ymd_opt(2000, 1, 1).unwrap(),
                 date,
             )
             .await?;
 
-        let mut balance = 0_i64;
-        for row in rows {
-            if finance_domain::is_cash_inflow(&row.account_type, &row.direction) {
-                balance += row.amount_cents;
+        let balance = rows.iter().fold(0_i64, |acc, row| {
+            if is_cash_inflow(&row.account_type, &row.direction) {
+                acc + row.amount_cents
             } else {
-                balance -= row.amount_cents;
+                acc - row.amount_cents
             }
-        }
+        });
 
         Ok(balance)
     }
 }
-

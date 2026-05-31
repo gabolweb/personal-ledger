@@ -1,4 +1,4 @@
-use crate::ports::{CashflowProjectionRepository, EventStoreRepository, TransactionRepository};
+use crate::ports::{CashflowProjectionRepository, TransactionRepository};
 use chrono::NaiveDate;
 use finance_domain::{
     CashGoldenRuleValidator, CashRuleInput, DebtTag, DomainEvent, LedgerDirection, LedgerEntry,
@@ -6,9 +6,8 @@ use finance_domain::{
 };
 use uuid::Uuid;
 
-// ─── DTOs da camada de Aplicação ───────────────────────────────────────────
-// DTOs (Data Transfer Objects) são estruturas simples que carregam dados entre
-// camadas. Eles não têm lógica — são apenas "sacos de dados".
+// ─── Application-layer DTOs ────────────────────────────────────────────────
+// DTOs carry data between layers without domain logic.
 
 pub struct CreateTransactionCommand {
     pub title: String,
@@ -18,8 +17,7 @@ pub struct CreateTransactionCommand {
     pub valid_date: NaiveDate,
     pub debt_tag: Option<DebtTag>,
     pub entries: Vec<CreateEntryCommand>,
-    /// ID do workspace onde a transação será criada.
-    /// Nessa fase, o workspace_id vem da camada de API/CLI.
+    /// Workspace this transaction belongs to (multi-tenant).
     pub workspace_id: Uuid,
 }
 
@@ -30,56 +28,48 @@ pub struct CreateEntryCommand {
     pub amount_cents: i64,
 }
 
+#[derive(Debug)]
 pub struct TransactionResult {
     pub transaction_id: Uuid,
     pub projected_in_cashflow: bool,
 }
 
 // ─── TransactionService ─────────────────────────────────────────────────────
-// O service recebe três portas (contratos):
-//   R = TransactionRepository  → sabe salvar transactions + ledger_entries
-//   E = EventStoreRepository   → sabe gravar eventos históricos
-//   P = CashflowProjectionRepository → sabe projetar o saldo
+// The service receives two ports:
+//   R = TransactionRepository        — saves transactions + ledger_entries + event atomically
+//   P = CashflowProjectionRepository — projects balance for Golden Rule validation
 //
-// O service NÃO sabe se está falando com Postgres, SQLite ou memória.
-// Isso é decidido pela camada de infraestrutura na hora de montar o app.
+// The EventStoreRepository was removed because the event is now written inside
+// the same DB transaction as the financial data by the TransactionRepository.
 
-pub struct TransactionService<
-    R: TransactionRepository,
-    E: EventStoreRepository,
-    P: CashflowProjectionRepository,
-> {
+pub struct TransactionService<R: TransactionRepository, P: CashflowProjectionRepository> {
     repository: R,
-    event_store: E,
     projection: P,
 }
 
-impl<R: TransactionRepository, E: EventStoreRepository, P: CashflowProjectionRepository>
-    TransactionService<R, E, P>
-{
-    pub fn new(repository: R, event_store: E, projection: P) -> Self {
+impl<R: TransactionRepository, P: CashflowProjectionRepository> TransactionService<R, P> {
+    pub fn new(repository: R, projection: P) -> Self {
         Self {
             repository,
-            event_store,
             projection,
         }
     }
 
-    /// Executa o comando de criação de transação.
+    /// Executes the transaction creation command.
     ///
-    /// Fluxo:
-    ///   1. Valida os lançamentos contábeis (amount > 0, débitos == créditos)
-    ///   2. Applies the Cash Golden Rule
-    ///   3. Checks if the status enters the base cash flow
-    ///   4. Persiste transactions + ledger_entries
-    ///   5. Emite o evento `transaction_created` no event_store
+    /// Flow:
+    ///   1. Build LedgerEntries (validates amount >= 0)
+    ///   2. Validate double-entry balance (debits == credits)
+    ///   3. Apply the Cash Golden Rule
+    ///   4. Build the domain Transaction (with workspace_id)
+    ///   5. Build the DomainEvent
+    ///   6. Persist transaction + entries + event atomically (single DB transaction)
     pub async fn execute(
         &self,
         command: CreateTransactionCommand,
     ) -> anyhow::Result<TransactionResult> {
-        // ── Passo 1: Construir as LedgerEntries validando amount > 0 ──────
-        // Money::from_cents retorna Err se o valor for <= 0.
-        // Isso garante que nenhum lançamento inválido chega ao banco.
+        // ── Step 1: Build LedgerEntries, validating amount >= 0 ───────────────
+        // Money::from_cents rejects negative values.
         let mut ledger_entries = Vec::with_capacity(command.entries.len());
         for entry in &command.entries {
             let amount = Money::from_cents(entry.amount_cents)?;
@@ -91,9 +81,18 @@ impl<R: TransactionRepository, E: EventStoreRepository, P: CashflowProjectionRep
             });
         }
 
-        // Calculate the total outflow for the cash rule.
-        // Only transactions affecting Asset accounts (cash/bank) impact the balance.
-        // Credit in Asset = cash outflow. Debit in Asset = cash inflow.
+        // ── Step 2: Validate double-entry balance (debits == credits) ─────────
+        // LedgerTransaction::validate_balanced() returns Err if totals don't match.
+        let transaction_id = Uuid::new_v4();
+        let ledger_tx = LedgerTransaction {
+            transaction_id,
+            entries: ledger_entries.clone(),
+        };
+        ledger_tx.validate_balanced()?;
+
+        // ── Step 3: Calculate net outflow for the Cash Golden Rule ────────────
+        // Only Asset account entries affect the real cash balance.
+        // Credit in Asset = outflow. Debit in Asset = inflow.
         let mut cash_inflow = 0_i64;
         let mut cash_outflow = 0_i64;
 
@@ -110,7 +109,7 @@ impl<R: TransactionRepository, E: EventStoreRepository, P: CashflowProjectionRep
         let net_outflow = cash_outflow - cash_inflow;
         let outflow_cents = net_outflow.max(0);
 
-        // ── Step 2: Apply the Cash Golden Rule ─────────────────────
+        // ── Step 4: Apply the Cash Golden Rule ────────────────────────────────
         let projected_balance_before = self
             .projection
             .get_projected_balance_before(command.workspace_id, command.valid_date)
@@ -130,16 +129,15 @@ impl<R: TransactionRepository, E: EventStoreRepository, P: CashflowProjectionRep
 
         if let Some(err) = CashGoldenRuleValidator::to_domain_error(&rule_input, &validation_result)
         {
-            // If the rule blocks or redirects, we abort the creation with a domain error.
-            // Para "RouteToScenario", poderíamos no futuro converter para "shadow scenario"
-            // automatically, but for now we fail so the API knows and takes action.
             return Err(err.into());
         }
 
-        // ── Passo 3: Montar a Transaction de domínio ──────────────────────
-        let transaction_id = Uuid::new_v4();
+        // ── Step 5: Build the domain Transaction ──────────────────────────────
+        let projected_in_cashflow = command.status.enters_base_cashflow();
+
         let domain_tx = Transaction {
             id: transaction_id,
+            workspace_id: command.workspace_id,
             title: command.title.clone(),
             category: command.category.clone(),
             status: command.status.clone(),
@@ -148,51 +146,19 @@ impl<R: TransactionRepository, E: EventStoreRepository, P: CashflowProjectionRep
             debt_tag: command.debt_tag.clone(),
         };
 
-        // ── Passo 4: Validar equilíbrio contábil (débitos == créditos) ────
-        // LedgerTransaction::validate_balanced() retorna Err se a soma
-        // dos débitos não bater com a soma dos créditos.
-        let ledger_tx = LedgerTransaction {
-            transaction_id,
-            entries: ledger_entries.clone(),
-        };
-        ledger_tx.validate_balanced()?;
-
-        // ── Passo 5: Verificar se entra no fluxo base ─────────────────────
-        // Status como "conditional" e "ai_draft" não entram no fluxo.
-        let projected_in_cashflow = domain_tx.status.enters_base_cashflow();
-
-        // ── Passo 6: Persistir no banco (transactions + ledger_entries) ───
-        self.repository
-            .create_transaction_with_entries(domain_tx, ledger_entries.clone())
-            .await?;
-
-        // ── Passo 7: Montar e gravar o evento de domínio ──────────────────
-
-        //
-        // O payload é um JSON livre que descreve o que aconteceu.
-        // Ele é projetado para ser legível por humanos e pela IA no futuro.
-        //
-        // Exemplo de payload gerado:
-        // {
-        //   "event_type": "transaction_created",
-        //   "aggregate_type": "transaction",
-        //   "payload": {
-        //     "title": "ContaDev julho",
-        //     "amount_cents": 24990,
-        //     "status": "planned"
-        //   }
-        // }
+        // ── Step 6: Build the DomainEvent ─────────────────────────────────────
+        // The payload is free-form JSON describing what happened.
+        // Designed to be human-readable and consumable by the AI layer.
         let total_cents: i64 = ledger_entries
             .iter()
             .filter(|e| e.direction == LedgerDirection::Debit)
             .map(|e| e.amount.cents())
             .sum();
 
-        let status_str = status_to_str(&command.status);
         let payload = serde_json::json!({
             "title": command.title,
             "amount_cents": total_cents,
-            "status": status_str,
+            "status": command.status.to_string(),  // Display impl — no separate fn needed
             "category": command.category,
             "valid_date": command.valid_date.to_string(),
         });
@@ -202,11 +168,16 @@ impl<R: TransactionRepository, E: EventStoreRepository, P: CashflowProjectionRep
             transaction_id,
             "transaction",
             "transaction_created",
-            1, // event_version 1 = primeiro evento para este aggregate_id
+            1, // event_version 1 = first event for this aggregate_id
             payload,
         );
 
-        self.event_store.append_event(event).await?;
+        // ── Step 7: Persist atomically ────────────────────────────────────────
+        // The repository writes transaction + ledger_entries + event in one DB
+        // transaction. If any insert fails, all are rolled back.
+        self.repository
+            .create_transaction_with_entries(domain_tx, ledger_entries, event)
+            .await?;
 
         Ok(TransactionResult {
             transaction_id,
@@ -215,21 +186,148 @@ impl<R: TransactionRepository, E: EventStoreRepository, P: CashflowProjectionRep
     }
 }
 
-// ─── Helper privado ─────────────────────────────────────────────────────────
-// Converte o enum TransactionStatus para a string que o banco espera.
-// Fica aqui para não poluir o service com lógica de serialização.
-fn status_to_str(status: &TransactionStatus) -> &'static str {
-    match status {
-        TransactionStatus::Realized => "realized",
-        TransactionStatus::Planned => "planned",
-        TransactionStatus::Scheduled => "scheduled",
-        TransactionStatus::Forecasted => "forecasted",
-        TransactionStatus::Estimated => "estimated",
-        TransactionStatus::Recurring => "recurring",
-        TransactionStatus::Conditional => "conditional",
-        TransactionStatus::ToNegotiate => "to_negotiate",
-        TransactionStatus::StrategicOpen => "strategic_open",
-        TransactionStatus::AiDraft => "ai_draft",
-        TransactionStatus::ShadowOnly => "shadow_only",
+// ─── Tests ─────────────────────────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::{CashflowProjectionRepository, TransactionRepository};
+    use async_trait::async_trait;
+    use finance_domain::{AccountType, LedgerDirection};
+
+    // ── In-memory test doubles (not mocks — they implement real port behaviour) ─
+
+    struct InMemoryTransactionRepository;
+
+    #[async_trait]
+    impl TransactionRepository for InMemoryTransactionRepository {
+        async fn create_transaction_with_entries(
+            &self,
+            _tx: Transaction,
+            _entries: Vec<LedgerEntry>,
+            _event: DomainEvent,
+        ) -> anyhow::Result<Uuid> {
+            Ok(Uuid::new_v4())
+        }
+    }
+
+    struct FixedBalanceProjection(i64);
+
+    #[async_trait]
+    impl CashflowProjectionRepository for FixedBalanceProjection {
+        async fn get_projected_balance_before(
+            &self,
+            _workspace_id: Uuid,
+            _date: chrono::NaiveDate,
+        ) -> anyhow::Result<i64> {
+            Ok(self.0)
+        }
+    }
+
+    fn service(
+        balance: i64,
+    ) -> TransactionService<InMemoryTransactionRepository, FixedBalanceProjection> {
+        TransactionService::new(InMemoryTransactionRepository, FixedBalanceProjection(balance))
+    }
+
+    fn balanced_income_command(workspace_id: Uuid) -> CreateTransactionCommand {
+        CreateTransactionCommand {
+            title: "Test Income".to_string(),
+            category: "income".to_string(),
+            status: TransactionStatus::Planned,
+            priority: PriorityLevel::Medium,
+            valid_date: chrono::NaiveDate::from_ymd_opt(2026, 7, 15).unwrap(),
+            debt_tag: None,
+            workspace_id,
+            entries: vec![
+                CreateEntryCommand {
+                    account_id: Uuid::new_v4(),
+                    account_type: AccountType::Asset,
+                    direction: LedgerDirection::Debit,
+                    amount_cents: 100_000,
+                },
+                CreateEntryCommand {
+                    account_id: Uuid::new_v4(),
+                    account_type: AccountType::Income,
+                    direction: LedgerDirection::Credit,
+                    amount_cents: 100_000,
+                },
+            ],
+        }
+    }
+
+    #[tokio::test]
+    async fn happy_path_balanced_income_is_accepted() {
+        let cmd = balanced_income_command(Uuid::new_v4());
+        let result = service(500_000).execute(cmd).await;
+        assert!(result.is_ok());
+        assert!(result.unwrap().projected_in_cashflow);
+    }
+
+    #[tokio::test]
+    async fn unbalanced_entries_are_rejected() {
+        let mut cmd = balanced_income_command(Uuid::new_v4());
+        // Make it unbalanced: debit 100k, credit 80k
+        cmd.entries[1].amount_cents = 80_000;
+
+        let result = service(500_000).execute(cmd).await;
+        assert!(result.is_err());
+        let msg = result.unwrap_err().to_string();
+        assert!(msg.contains("unbalanced"), "Expected unbalanced error, got: {msg}");
+    }
+
+    #[tokio::test]
+    async fn negative_amount_is_rejected() {
+        let mut cmd = balanced_income_command(Uuid::new_v4());
+        cmd.entries[0].amount_cents = -500;
+        cmd.entries[1].amount_cents = -500;
+
+        let result = service(500_000).execute(cmd).await;
+        assert!(result.is_err());
+        let msg = result.unwrap_err().to_string();
+        assert!(msg.contains("negative"), "Expected negative amount error, got: {msg}");
+    }
+
+    #[tokio::test]
+    async fn golden_rule_blocks_outflow_without_balance() {
+        // Outflow of R$1000 with only R$100 projected balance
+        let cmd = CreateTransactionCommand {
+            title: "Large Expense".to_string(),
+            category: "expense".to_string(),
+            status: TransactionStatus::Planned,
+            priority: PriorityLevel::Medium,
+            valid_date: chrono::NaiveDate::from_ymd_opt(2026, 7, 15).unwrap(),
+            debt_tag: None,
+            workspace_id: Uuid::new_v4(),
+            entries: vec![
+                CreateEntryCommand {
+                    account_id: Uuid::new_v4(),
+                    account_type: AccountType::Expense,
+                    direction: LedgerDirection::Debit,
+                    amount_cents: 100_000,
+                },
+                CreateEntryCommand {
+                    account_id: Uuid::new_v4(),
+                    account_type: AccountType::Asset,
+                    direction: LedgerDirection::Credit,
+                    amount_cents: 100_000,
+                },
+            ],
+        };
+
+        // Projected balance = R$100 (10_000 cents), outflow = R$1000
+        let result = service(10_000).execute(cmd).await;
+        assert!(result.is_err());
+        let msg = result.unwrap_err().to_string();
+        assert!(msg.contains("Golden Rule"), "Expected Golden Rule error, got: {msg}");
+    }
+
+    #[tokio::test]
+    async fn conditional_transaction_not_in_base_cashflow() {
+        let mut cmd = balanced_income_command(Uuid::new_v4());
+        cmd.status = TransactionStatus::Conditional;
+
+        let result = service(500_000).execute(cmd).await.unwrap();
+        assert!(!result.projected_in_cashflow);
     }
 }

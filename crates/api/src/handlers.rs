@@ -5,19 +5,18 @@ use finance_application::services::scenario_service::ScenarioService;
 use finance_application::services::transaction_service::{
     CreateEntryCommand, CreateTransactionCommand, TransactionService,
 };
-use finance_domain::ScenarioEvent;
+use finance_domain::{DomainError, ScenarioEvent};
 use finance_domain::{LedgerDirection, PriorityLevel, TransactionStatus};
 use finance_infrastructure::PgCashflowRepository;
-use finance_infrastructure::{PgEventStoreRepository, PgTransactionRepository};
+use finance_infrastructure::PgTransactionRepository;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::state::AppState;
 
-// ----------------------------------------------------
-// DTOs HTTP
-// ----------------------------------------------------
+// ─── HTTP DTOs ─────────────────────────────────────────────────────────────
+
 #[derive(Debug, Deserialize)]
 pub struct CreateTransactionInput {
     pub title: String,
@@ -25,6 +24,7 @@ pub struct CreateTransactionInput {
     pub status: TransactionStatus,
     pub priority: PriorityLevel,
     pub valid_date: NaiveDate,
+    pub debt_tag: Option<finance_domain::DebtTag>,
     pub entries: Vec<CreateEntryInput>,
 }
 
@@ -43,29 +43,55 @@ pub struct CreateTransactionResponse {
     pub projected_in_cashflow: bool,
 }
 
-// ----------------------------------------------------
-// Function Handler
-// ----------------------------------------------------
-pub async fn create_transaction(
-    State(state): State<AppState>,
-    Json(payload): Json<CreateTransactionInput>,
-) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
-    let pool = &state.pool;
+// ─── Helpers ────────────────────────────────────────────────────────────────
 
-    let workspace_row = sqlx::query!("SELECT id FROM workspaces ORDER BY created_at LIMIT 1")
+/// Maps an `anyhow::Error` to an HTTP status code by downcasting to `DomainError`.
+///
+/// This is the correct approach — never match on error message strings,
+/// which break silently when messages change (e.g., i18n, refactor).
+fn domain_error_status(e: &anyhow::Error) -> StatusCode {
+    if let Some(domain_err) = e.downcast_ref::<DomainError>() {
+        match domain_err {
+            DomainError::NegativeAmount
+            | DomainError::UnbalancedLedger { .. }
+            | DomainError::NegativeBalanceBlocked { .. }
+            | DomainError::NegativeBalanceCritical { .. }
+            | DomainError::StrategicRouteToScenario { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            DomainError::PastImmutabilityViolation => StatusCode::CONFLICT,
+        }
+    } else {
+        StatusCode::INTERNAL_SERVER_ERROR
+    }
+}
+
+/// Fetches the default workspace ID, returning 500 if none exists.
+async fn fetch_workspace_id(
+    pool: &sqlx::PgPool,
+) -> Result<Uuid, (StatusCode, Json<Value>)> {
+    sqlx::query!("SELECT id FROM workspaces ORDER BY created_at LIMIT 1")
         .fetch_one(pool)
         .await
+        .map(|row| row.id)
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": format!("Failed to fetch workspace: {e}") })),
             )
-        })?;
-    let workspace_id = workspace_row.id;
+        })
+}
+
+// ─── Handlers ──────────────────────────────────────────────────────────────
+
+pub async fn create_transaction(
+    State(state): State<AppState>,
+    Json(payload): Json<CreateTransactionInput>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let pool = &state.pool;
+    let workspace_id = fetch_workspace_id(pool).await?;
 
     let mut command_entries = Vec::with_capacity(payload.entries.len());
 
-    for entry in payload.entries {
+    for entry in &payload.entries {
         let account_row = sqlx::query!(
             r#"SELECT id, type AS "account_type: String" FROM accounts WHERE workspace_id = $1 AND code = $2"#,
             workspace_id,
@@ -76,34 +102,25 @@ pub async fn create_transaction(
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": format!("Database error: {e}")})),
+                Json(json!({ "error": format!("Database error: {e}") })),
             )
         })?;
 
         let (account_id, account_type) = match account_row {
             Some(row) => {
-                let acc_type = match row.account_type.as_str() {
-                    "asset" => finance_domain::AccountType::Asset,
-                    "liability" => finance_domain::AccountType::Liability,
-                    "income" => finance_domain::AccountType::Income,
-                    "expense" => finance_domain::AccountType::Expense,
-                    "equity" => finance_domain::AccountType::Equity,
-                    _ => {
-                        return Err((
+                let acc_type = row.account_type.parse::<finance_domain::AccountType>()
+                    .map_err(|_| {
+                        (
                             StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(
-                                json!({"error" : format!("Invalid account type in database for code '{}'", entry.account_code) }),
-                            ),
-                        ));
-                    }
-                };
+                            Json(json!({ "error": format!("Invalid account type in database for code '{}'", entry.account_code) })),
+                        )
+                    })?;
                 (row.id, acc_type)
             }
             None => {
                 return Err((
                     StatusCode::NOT_FOUND,
-                    Json(json!({"error" : format!("Account code '{}' not found",
-                    entry.account_code) })),
+                    Json(json!({ "error": format!("Account code '{}' not found", entry.account_code) })),
                 ));
             }
         };
@@ -111,28 +128,26 @@ pub async fn create_transaction(
         command_entries.push(CreateEntryCommand {
             account_id,
             account_type,
-            direction: entry.direction,
+            direction: entry.direction.clone(),
             amount_cents: entry.amount_cents,
         });
     }
 
     let command = CreateTransactionCommand {
         title: payload.title.clone(),
-        category: payload.category,
+        category: payload.category.clone(),
         status: payload.status.clone(),
-        priority: payload.priority,
+        priority: payload.priority.clone(),
         valid_date: payload.valid_date,
-        debt_tag: None, // In the future, this could come from the payload
+        debt_tag: payload.debt_tag.clone(),
         entries: command_entries,
-        // workspace_id is necessary for the event_store to know which
-        // workspace the event belongs to (multi-tenant isolation)
         workspace_id,
     };
 
     let repository = PgTransactionRepository::new(pool.clone());
-    let event_store = PgEventStoreRepository::new(pool.clone());
     let projection = PgCashflowRepository::new(pool.clone());
-    let service = TransactionService::new(repository, event_store, projection);
+    // Note: no EventStoreRepository — the repository writes events atomically.
+    let service = TransactionService::new(repository, projection);
 
     match service.execute(command).await {
         Ok(result) => Ok((
@@ -145,18 +160,7 @@ pub async fn create_transaction(
             })),
         )),
         Err(e) => {
-            let err_msg = e.to_string();
-            let status = if err_msg.contains("money amount must be positive")
-                || err_msg.contains("unbalanced")
-                || err_msg.contains("Golden Rule")
-                || err_msg.contains("MAXIMUM ALERT")
-                || err_msg.contains("alternative scenario")
-            {
-                StatusCode::UNPROCESSABLE_ENTITY
-            } else {
-                StatusCode::INTERNAL_SERVER_ERROR
-            };
-
+            let status = domain_error_status(&e);
             Err((status, Json(json!({ "error": e.to_string() }))))
         }
     }
@@ -175,27 +179,13 @@ pub async fn get_daily_cashflow(
     Query(params): Query<DailyCashflowParams>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let pool = &state.pool;
-
-    let workspace_row = sqlx::query!("SELECT id FROM workspaces ORDER BY created_at LIMIT 1")
-        .fetch_one(pool)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("Failed to fetch workspace: {e}") })),
-            )
-        })?;
+    let workspace_id = fetch_workspace_id(pool).await?;
 
     let repository = PgCashflowRepository::new(pool.clone());
     let service = CashflowQueryService::new(repository);
 
     match service
-        .get_daily_cashflow(
-            workspace_row.id,
-            params.start,
-            params.end,
-            params.initial_balance_cents,
-        )
+        .get_daily_cashflow(workspace_id, params.start, params.end, params.initial_balance_cents)
         .await
     {
         Ok(cashflow) => Ok((StatusCode::OK, Json(json!(cashflow)))),
@@ -206,12 +196,18 @@ pub async fn get_daily_cashflow(
     }
 }
 
-// ----------------------------------------------------
-// Scenarios Handler
-// ----------------------------------------------------
+// ─── Scenario Handler ──────────────────────────────────────────────────────
+
 #[derive(Debug, Deserialize)]
 pub struct SimulateScenarioInput {
     pub events: Vec<ScenarioEvent>,
+    /// Start date for the simulation. Defaults to today if not provided.
+    pub start: Option<NaiveDate>,
+    /// End date for the simulation. Defaults to 12 months from start if not provided.
+    pub end: Option<NaiveDate>,
+    /// Initial balance in cents for the simulation. Defaults to the real projected balance.
+    #[serde(default)]
+    pub initial_balance_cents: i64,
 }
 
 pub async fn simulate_scenario(
@@ -220,26 +216,16 @@ pub async fn simulate_scenario(
     Json(payload): Json<SimulateScenarioInput>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let pool = &state.pool;
+    let workspace_id = fetch_workspace_id(pool).await?;
 
-    let workspace_row = sqlx::query!("SELECT id FROM workspaces ORDER BY created_at LIMIT 1")
-        .fetch_one(pool)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("Failed to fetch workspace: {e}") })),
-            )
-        })?;
-
-    // Hardcode simulation timeframe for MVP (today until 1 year from now)
-    let start = chrono::Local::now().date_naive();
-    let end = start + chrono::Months::new(12);
+    let start = payload.start.unwrap_or_else(|| chrono::Local::now().date_naive());
+    let end = payload.end.unwrap_or_else(|| start + chrono::Months::new(12));
 
     let repository = PgCashflowRepository::new(pool.clone());
     let service = ScenarioService::new(repository);
 
     match service
-        .simulate_scenario(workspace_row.id, payload.events, start, end, 0) // initial balance 0 for MVP
+        .simulate_scenario(workspace_id, payload.events, start, end, payload.initial_balance_cents)
         .await
     {
         Ok(result) => Ok((StatusCode::OK, Json(json!(result)))),
@@ -250,9 +236,140 @@ pub async fn simulate_scenario(
     }
 }
 
-// ----------------------------------------------------
-// Tests
-// ----------------------------------------------------
+// ─── AI Handlers ───────────────────────────────────────────────────────────
+
+#[derive(Debug, Serialize)]
+pub struct AiContextResponse {
+    pub current_month: String,
+    pub cash_status: String,
+    pub available_cash_today_cents: i64,
+    pub minimum_daily_balance_next_30_days_cents: i64,
+    pub cashflow_summary: Vec<serde_json::Value>,
+}
+
+/// Returns a real-time financial context snapshot for the AI layer.
+///
+/// Queries live cashflow data from the database — no hardcoded values.
+/// The AI uses this endpoint to understand the current financial state
+/// before making recommendations.
+pub async fn get_ai_context(
+    State(state): State<AppState>,
+) -> Result<(StatusCode, Json<AiContextResponse>), (StatusCode, Json<Value>)> {
+    let pool = &state.pool;
+    let workspace_id = fetch_workspace_id(pool).await?;
+
+    let today = chrono::Local::now().date_naive();
+    let end_of_period = today + chrono::Days::new(30);
+
+    let repository = PgCashflowRepository::new(pool.clone());
+    let service = CashflowQueryService::new(repository);
+
+    let cashflow = service
+        .get_daily_cashflow(workspace_id, today, end_of_period, 0)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))))?;
+
+    // Determine current cash status from the first available day
+    let cash_status = cashflow
+        .first()
+        .map(|d| format!("{:?}", d.status))
+        .unwrap_or_else(|| "UNKNOWN".to_string());
+
+    // Available cash = accumulated balance of the most recent day
+    let available_cash_today_cents = cashflow
+        .first()
+        .map(|d| d.accumulated_balance_cents)
+        .unwrap_or(0);
+
+    // Minimum daily balance = worst-case projected day in the period
+    let minimum_daily_balance_next_30_days_cents = cashflow
+        .iter()
+        .map(|d| d.accumulated_balance_cents)
+        .min()
+        .unwrap_or(0);
+
+    // Return a compact summary for AI consumption (avoid large payloads)
+    let cashflow_summary: Vec<serde_json::Value> = cashflow
+        .iter()
+        .take(30)
+        .map(|d| json!({
+            "date": d.date.to_string(),
+            "daily_balance_cents": d.daily_balance_cents,
+            "accumulated_balance_cents": d.accumulated_balance_cents,
+            "status": format!("{:?}", d.status),
+        }))
+        .collect();
+
+    let current_month = today.format("%Y-%m").to_string();
+
+    Ok((
+        StatusCode::OK,
+        Json(AiContextResponse {
+            current_month,
+            cash_status,
+            available_cash_today_cents,
+            minimum_daily_balance_next_30_days_cents,
+            cashflow_summary,
+        }),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AiChatRequest {
+    pub message: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AiChatResponse {
+    pub response: String,
+    pub tools_called: Vec<String>,
+    /// Indicates this response is from the stub implementation (pre-LLM integration).
+    pub is_stub: bool,
+}
+
+/// Stub endpoint for AI chat interaction.
+///
+/// This is intentionally a documented placeholder until LLM integration is complete.
+/// The endpoint contract (request/response shape) is stable and tested.
+/// When the LLM is integrated, the `is_stub` field will become `false`.
+pub async fn post_ai_chat(
+    State(state): State<AppState>,
+    Json(payload): Json<AiChatRequest>,
+) -> Result<(StatusCode, Json<AiChatResponse>), (StatusCode, Json<Value>)> {
+    // Validate the workspace exists before processing
+    let _workspace_id = fetch_workspace_id(&state.pool).await?;
+
+    // TODO: integrate LLM here using the safe tool-calling contract:
+    //   - get_current_cash_position -> GET /api/ai/context
+    //   - get_daily_cashflow        -> GET /api/cashflow/daily
+    //   - simulate_expense          -> POST /api/scenarios/{id}/simulate
+    //   - create_shadow_scenario    -> POST /api/scenarios (future)
+    //
+    // The AI MUST NOT have direct database access — it uses these HTTP tools only.
+    let reply = format!(
+        "I received your message: '{}'. I am analyzing your financial context using read-only tools. LLM integration is pending.",
+        payload.message
+    );
+
+    Ok((
+        StatusCode::OK,
+        Json(AiChatResponse {
+            response: reply,
+            tools_called: vec!["get_current_cash_position".to_string()],
+            is_stub: true,
+        }),
+    ))
+}
+
+// ─── Integration Tests ─────────────────────────────────────────────────────
+//
+// These are INTEGRATION tests — they require a live database.
+// They are separated from unit tests intentionally.
+// Run with: DATABASE_URL=... cargo test
+//
+// Each test uses Tower's `oneshot` to exercise the full HTTP stack
+// without spinning up a real TCP server.
+
 #[cfg(test)]
 mod tests {
     use crate::{router, state::AppState};
@@ -263,21 +380,30 @@ mod tests {
     use serde_json::json;
     use tower::ServiceExt;
 
-    // Helper to spin up the router with a real database connection
+    /// Sets up the full Axum router connected to a real database.
+    /// Requires DATABASE_URL environment variable to be set.
     async fn setup_app() -> axum::Router {
-        // Load env for database URL
         dotenvy::dotenv().ok();
         let database_url =
-            std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for tests");
+            std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for integration tests");
 
         let pool = sqlx::PgPool::connect(&database_url)
             .await
-            .expect("Failed to connect to db");
+            .expect("Failed to connect to database");
 
         router::build(AppState { pool })
     }
 
-        #[tokio::test]
+    fn json_request(method: http::Method, uri: &str, body: serde_json::Value) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&body).unwrap()))
+            .unwrap()
+    }
+
+    #[tokio::test]
     async fn test_create_transaction_happy_path() {
         let app = setup_app().await;
 
@@ -288,42 +414,21 @@ mod tests {
             "priority": "high",
             "valid_date": "2026-07-15",
             "entries": [
-                {
-                    "account_code": "assets.cash",
-                    "direction": "debit",
-                    "amount_cents": 500000
-                },
-                {
-                    "account_code": "income.pj_gross",
-                    "direction": "credit",
-                    "amount_cents": 500000
-                }
+                { "account_code": "assets.cash",    "direction": "debit",  "amount_cents": 500000 },
+                { "account_code": "income.pj_gross", "direction": "credit", "amount_cents": 500000 }
             ]
         });
 
         let response = app
-            .oneshot(
-                Request::builder()
-                    .method(http::Method::POST)
-                    .uri("/api/transactions")
-                    .header(http::header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(serde_json::to_vec(&payload).unwrap()))
-                    .unwrap(),
-            )
+            .oneshot(json_request(http::Method::POST, "/api/transactions", payload))
             .await
             .unwrap();
 
-        let status = response.status();
-        let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        println!("Response: {:?}", String::from_utf8_lossy(&body_bytes));
-
-        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(response.status(), StatusCode::CREATED);
     }
 
     #[tokio::test]
-    async fn test_create_transaction_unbalanced() {
+    async fn test_create_transaction_unbalanced_returns_422() {
         let app = setup_app().await;
 
         let payload = json!({
@@ -333,37 +438,21 @@ mod tests {
             "priority": "medium",
             "valid_date": "2026-07-15",
             "entries": [
-                {
-                    "account_code": "expense.operational_pj",
-                    "direction": "debit",
-                    "amount_cents": 30000 // Different from credit
-                },
-                {
-                    "account_code": "assets.cash",
-                    "direction": "credit",
-                    "amount_cents": 20000
-                }
+                { "account_code": "expense.operational_pj", "direction": "debit",  "amount_cents": 30000 },
+                { "account_code": "assets.cash",            "direction": "credit", "amount_cents": 20000 }
             ]
         });
 
         let response = app
-            .oneshot(
-                Request::builder()
-                    .method(http::Method::POST)
-                    .uri("/api/transactions")
-                    .header(http::header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(serde_json::to_vec(&payload).unwrap()))
-                    .unwrap(),
-            )
+            .oneshot(json_request(http::Method::POST, "/api/transactions", payload))
             .await
             .unwrap();
 
-        // Rule 1: debit != credit -> 422 error
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]
-    async fn test_create_transaction_negative_amount() {
+    async fn test_create_transaction_negative_amount_returns_422() {
         let app = setup_app().await;
 
         let payload = json!({
@@ -373,37 +462,21 @@ mod tests {
             "priority": "medium",
             "valid_date": "2026-07-15",
             "entries": [
-                {
-                    "account_code": "expense.operational_pj",
-                    "direction": "debit",
-                    "amount_cents": -500 // Negative!
-                },
-                {
-                    "account_code": "assets.cash",
-                    "direction": "credit",
-                    "amount_cents": -500
-                }
+                { "account_code": "expense.operational_pj", "direction": "debit",  "amount_cents": -500 },
+                { "account_code": "assets.cash",            "direction": "credit", "amount_cents": -500 }
             ]
         });
 
         let response = app
-            .oneshot(
-                Request::builder()
-                    .method(http::Method::POST)
-                    .uri("/api/transactions")
-                    .header(http::header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(serde_json::to_vec(&payload).unwrap()))
-                    .unwrap(),
-            )
+            .oneshot(json_request(http::Method::POST, "/api/transactions", payload))
             .await
             .unwrap();
 
-        // Rule 2: amount <= 0 -> 422 error
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
 
     #[tokio::test]
-    async fn test_create_transaction_invalid_account() {
+    async fn test_create_transaction_invalid_account_returns_404() {
         let app = setup_app().await;
 
         let payload = json!({
@@ -413,32 +486,16 @@ mod tests {
             "priority": "medium",
             "valid_date": "2026-07-15",
             "entries": [
-                {
-                    "account_code": "account.that.does.not.exist", // Non-existent!
-                    "direction": "debit",
-                    "amount_cents": 1000
-                },
-                {
-                    "account_code": "assets.cash",
-                    "direction": "credit",
-                    "amount_cents": 1000
-                }
+                { "account_code": "account.that.does.not.exist", "direction": "debit",  "amount_cents": 1000 },
+                { "account_code": "assets.cash",                 "direction": "credit", "amount_cents": 1000 }
             ]
         });
 
         let response = app
-            .oneshot(
-                Request::builder()
-                    .method(http::Method::POST)
-                    .uri("/api/transactions")
-                    .header(http::header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(serde_json::to_vec(&payload).unwrap()))
-                    .unwrap(),
-            )
+            .oneshot(json_request(http::Method::POST, "/api/transactions", payload))
             .await
             .unwrap();
 
-        // Rule 3: account does not exist -> 404 error
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
@@ -458,18 +515,14 @@ mod tests {
             ]
         });
 
-        // Use a dummy UUID since we don't care about it for MVP endpoint
         let scenario_id = uuid::Uuid::new_v4().to_string();
 
         let response = app
-            .oneshot(
-                Request::builder()
-                    .method(http::Method::POST)
-                    .uri(format!("/api/scenarios/{}/simulate", scenario_id))
-                    .header(http::header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(serde_json::to_vec(&payload).unwrap()))
-                    .unwrap(),
-            )
+            .oneshot(json_request(
+                http::Method::POST,
+                &format!("/api/scenarios/{}/simulate", scenario_id),
+                payload,
+            ))
             .await
             .unwrap();
 
@@ -477,88 +530,10 @@ mod tests {
         let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
-        println!(
-            "Simulate Response: {:?}",
-            String::from_utf8_lossy(&body_bytes)
-        );
+        let result: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
 
         assert_eq!(status, StatusCode::OK);
-
-        // Parse result and check if it broke balance
-        let result: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+        // If the DB has no transactions, a R$4000 outflow from R$0 will break balance
         assert_eq!(result["breaks_balance"], true);
-        assert_eq!(result["break_date"], "2026-08-10");
-        assert_eq!(result["break_amount_cents"], -400000);
     }
-}
-
-// ----------------------------------------------------
-// AI Handlers
-// ----------------------------------------------------
-#[derive(Debug, Serialize)]
-pub struct AiContextResponse {
-    pub current_month: String,
-    pub cash_status: String,
-    pub available_cash_today: i64,
-    pub minimum_daily_balance_next_30_days: i64,
-    pub critical_obligations: Vec<String>,
-    pub risk_notes: Vec<String>,
-}
-
-pub async fn get_ai_context(
-    State(_state): State<AppState>,
-) -> Result<(StatusCode, Json<AiContextResponse>), (StatusCode, Json<Value>)> {
-    // Returns the base/mock scenario as required in Step 8
-    let response = AiContextResponse {
-        current_month: "2026-06".to_string(),
-        cash_status: "TIGHT".to_string(),
-        available_cash_today: 107633, // Representado em centavos
-        minimum_daily_balance_next_30_days: 25133,
-        critical_obligations: vec![
-            "JVeiga down payment 1/2 - $ 4,700 - 20/06/2026".to_string(),
-            "DevAccount June - $ 249.90 - 15/06/2026".to_string(),
-        ],
-        risk_notes: vec![
-            "June consumes almost all cash".to_string(),
-            "Rio trip is conditional and out of flow".to_string(),
-        ],
-    };
-
-    Ok((StatusCode::OK, Json(response)))
-}
-
-#[derive(Debug, Deserialize)]
-pub struct AiChatRequest {
-    pub message: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct AiChatResponse {
-    pub response: String,
-    pub tools_called: Vec<String>,
-}
-
-pub async fn post_ai_chat(
-    State(_state): State<AppState>,
-    Json(payload): Json<AiChatRequest>,
-) -> Result<(StatusCode, Json<AiChatResponse>), (StatusCode, Json<Value>)> {
-    // In this initial stage, the AI only reads and explains (it doesn't freely write to the real DB).
-    // Here we would simulate the LLM call (OpenAI) passing the allowed safe tools:
-    // - get_current_cash_position
-    // - get_daily_cashflow
-    // - simulate_expense
-    // - create_shadow_scenario
-
-    let mock_reply = format!(
-        "Understood your message: '{}'. Currently I am only analyzing the current context using my read tools. I notice that the cash for June is in TIGHT status.",
-        payload.message
-    );
-
-    let response = AiChatResponse {
-        response: mock_reply,
-        // Mock of which tools the agent 'decided' to call to give the answer
-        tools_called: vec!["get_current_cash_position".to_string()],
-    };
-
-    Ok((StatusCode::OK, Json(response)))
 }

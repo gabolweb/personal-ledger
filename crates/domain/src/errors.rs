@@ -2,8 +2,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum DomainError {
-    #[error("money amount must be positive")]
-    NonPositiveAmount,
+    #[error("money amount must not be negative")]
+    NegativeAmount,
 
     #[error("ledger transaction is unbalanced: debits={debits_cents}, credits={credits_cents}")]
     UnbalancedLedger {
