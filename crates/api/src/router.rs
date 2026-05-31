@@ -14,6 +14,7 @@ pub fn build(state: AppState) -> Router {
         .route("/version", get(version))
         .route("/api/transactions", post(create_transaction))
         .route("/api/cashflow/daily", get(get_daily_cashflow))
+        .route("/api/scenarios/{id}/simulate", post(crate::handlers::simulate_scenario))
         .with_state(state)
         .layer(TraceLayer::new_for_http())
 }

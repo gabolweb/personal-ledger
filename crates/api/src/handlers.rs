@@ -7,6 +7,8 @@ use finance_application::services::transaction_service::{
 use finance_domain::{LedgerDirection, PriorityLevel, TransactionStatus};
 use finance_infrastructure::PgCashflowRepository;
 use finance_infrastructure::{PgEventStoreRepository, PgTransactionRepository};
+use finance_application::services::scenario_service::ScenarioService;
+use finance_domain::{ScenarioEvent, SimulationResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -203,6 +205,50 @@ pub async fn get_daily_cashflow(
 }
 
 // ----------------------------------------------------
+// Scenarios Handler
+// ----------------------------------------------------
+#[derive(Debug, Deserialize)]
+pub struct SimulateScenarioInput {
+    pub events: Vec<ScenarioEvent>,
+}
+
+pub async fn simulate_scenario(
+    State(state): State<AppState>,
+    axum::extract::Path(_scenario_id): axum::extract::Path<Uuid>,
+    Json(payload): Json<SimulateScenarioInput>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let pool = &state.pool;
+
+    let workspace_row = sqlx::query!("SELECT id FROM workspaces ORDER BY created_at LIMIT 1")
+        .fetch_one(pool)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("Failed to fetch workspace: {e}") })),
+            )
+        })?;
+
+    // Hardcode simulation timeframe for MVP (today until 1 year from now)
+    let start = chrono::Local::now().date_naive();
+    let end = start + chrono::Months::new(12);
+
+    let repository = PgCashflowRepository::new(pool.clone());
+    let service = ScenarioService::new(repository);
+
+    match service
+        .simulate_scenario(workspace_row.id, payload.events, start, end, 0) // initial balance 0 for MVP
+        .await
+    {
+        Ok(result) => Ok((StatusCode::OK, Json(json!(result)))),
+        Err(e) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )),
+    }
+}
+
+// ----------------------------------------------------
 // Tests
 // ----------------------------------------------------
 #[cfg(test)]
@@ -390,5 +436,49 @@ mod tests {
 
         // Regra 3: conta não existe -> erro 404
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn test_simulate_scenario_happy_path() {
+        let app = setup_app().await;
+
+        let payload = json!({
+            "events": [
+                {
+                    "title": "Notebook novo",
+                    "amount_cents": 400000,
+                    "event_date": "2026-08-10",
+                    "strategy": "immediate",
+                    "is_income": false
+                }
+            ]
+        });
+
+        // Use a dummy UUID since we don't care about it for MVP endpoint
+        let scenario_id = uuid::Uuid::new_v4().to_string();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method(http::Method::POST)
+                    .uri(format!("/api/scenarios/{}/simulate", scenario_id))
+                    .header(http::header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let status = response.status();
+        let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        println!("Simulate Response: {:?}", String::from_utf8_lossy(&body_bytes));
+
+        assert_eq!(status, StatusCode::OK);
+
+        // Parse result and check if it broke balance
+        let result: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
+        assert_eq!(result["breaks_balance"], true);
+        assert_eq!(result["break_date"], "2026-08-10");
+        assert_eq!(result["break_amount_cents"], -400000);
     }
 }
