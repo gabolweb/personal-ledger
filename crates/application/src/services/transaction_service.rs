@@ -227,7 +227,10 @@ mod tests {
     fn service(
         balance: i64,
     ) -> TransactionService<InMemoryTransactionRepository, FixedBalanceProjection> {
-        TransactionService::new(InMemoryTransactionRepository, FixedBalanceProjection(balance))
+        TransactionService::new(
+            InMemoryTransactionRepository,
+            FixedBalanceProjection(balance),
+        )
     }
 
     fn balanced_income_command(workspace_id: Uuid) -> CreateTransactionCommand {
@@ -273,7 +276,10 @@ mod tests {
         let result = service(500_000).execute(cmd).await;
         assert!(result.is_err());
         let msg = result.unwrap_err().to_string();
-        assert!(msg.contains("unbalanced"), "Expected unbalanced error, got: {msg}");
+        assert!(
+            msg.contains("unbalanced"),
+            "Expected unbalanced error, got: {msg}"
+        );
     }
 
     #[tokio::test]
@@ -285,7 +291,10 @@ mod tests {
         let result = service(500_000).execute(cmd).await;
         assert!(result.is_err());
         let msg = result.unwrap_err().to_string();
-        assert!(msg.contains("negative"), "Expected negative amount error, got: {msg}");
+        assert!(
+            msg.contains("negative"),
+            "Expected negative amount error, got: {msg}"
+        );
     }
 
     #[tokio::test]
@@ -319,7 +328,10 @@ mod tests {
         let result = service(10_000).execute(cmd).await;
         assert!(result.is_err());
         let msg = result.unwrap_err().to_string();
-        assert!(msg.contains("Golden Rule"), "Expected Golden Rule error, got: {msg}");
+        assert!(
+            msg.contains("Golden Rule"),
+            "Expected Golden Rule error, got: {msg}"
+        );
     }
 
     #[tokio::test]
