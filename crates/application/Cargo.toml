@@ -1,0 +1,12 @@
+[package]
+name = "finance_application"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+finance_domain = { path = "../domain" }
+serde.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+anyhow.workspace = true
