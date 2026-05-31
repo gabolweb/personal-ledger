@@ -560,7 +560,14 @@ dependencies = [
 name = "finance_cli"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "clap",
+ "dotenvy",
+ "finance_domain",
+ "finance_infrastructure",
+ "sqlx",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

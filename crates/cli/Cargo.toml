@@ -5,3 +5,10 @@ edition.workspace = true
 
 [dependencies]
 clap.workspace = true
+tokio = { workspace = true, features = ["full"] }
+sqlx = { workspace = true }
+uuid = { workspace = true }
+dotenvy = { workspace = true }
+anyhow = { workspace = true }
+finance_infrastructure = { path = "../infrastructure" }
+finance_domain = { path = "../domain" }

@@ -59,6 +59,14 @@ The database schema is mapped with support for audit logs, temporal structures, 
     *   `GET /health`: Server health check status.
     *   `GET /version`: App packaging details.
 
+### 5. CLI Layer (`crates/cli`)
+*   Command-line utility built with **Clap** and **Tokio** to manage workspace accounts and perform operations.
+*   Active subcommands:
+    *   `health`: Basic check to verify CLI configuration.
+    *   `import <path>`: Previews importing spreadsheet records.
+    *   `cashflow-daily`: Displays the daily projected cashflow.
+    *   `seed`: Idempotently seeds the database with a default workspace and the standard accounts tree (including `assets.cash`, `assets.bank_pf`, `assets.bank_pj`, `assets.receivable_pj`, `liabilities.das_payable`, `liabilities.inss_payable`, `liabilities.contadev_payable`, `income.pj_gross`, `income.hotel_pf`, `expense.transport`, `expense.food`, `expense.rent`, `expense.operational_pj`, `expense.leisure`, and `equity.initial_balance`).
+
 ---
 
 ## 🛠️ Getting Started
@@ -98,6 +106,12 @@ The database schema is mapped with support for audit logs, temporal structures, 
     Verify domain invariants and API configurations:
     ```bash
     cargo test
+    ```
+
+6.  **Run the CLI**:
+    Execute CLI commands. For example, to seed the standard chart of accounts:
+    ```bash
+    cargo run -p finance_cli -- seed
     ```
 
 ---
