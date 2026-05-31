@@ -1,11 +1,10 @@
 use crate::state::AppState;
 use axum::{extract::State, routing::get, Json, Router};
 use serde_json::{json, Value};
-use tower_http::{classify::ServerErrorsFailureClass::StatusCode, trace::TraceLayer};
+use tower_http::trace::TraceLayer;
 
 pub fn build(state: AppState) -> Router {
-    Router
-        .new()
+    Router::new()
         .route("/health", get(health))
         .route("/version", get(version))
         .with_state(state)
