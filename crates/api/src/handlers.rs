@@ -4,7 +4,7 @@ use finance_application::services::transaction_service::{
     CreateEntryCommand, CreateTransactionCommand, TransactionService,
 };
 use finance_domain::{LedgerDirection, PriorityLevel, TransactionStatus};
-use finance_infrastructure::PgTransactionRepository;
+use finance_infrastructure::{PgEventStoreRepository, PgTransactionRepository};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -102,10 +102,14 @@ pub async fn create_transaction(
         priority: payload.priority,
         valid_date: payload.valid_date,
         entries: command_entries,
+        // workspace_id é necessário para que o event_store saiba a qual
+        // workspace o evento pertence (isolamento multi-tenant)
+        workspace_id,
     };
 
     let repository = PgTransactionRepository::new(pool.clone());
-    let service = TransactionService::new(repository);
+    let event_store = PgEventStoreRepository::new(pool.clone());
+    let service = TransactionService::new(repository, event_store);
 
     match service.execute(command).await {
         Ok(result) => Ok((
