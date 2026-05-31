@@ -1,14 +1,14 @@
 use axum::{extract::Query, extract::State, http::StatusCode, Json};
 use chrono::NaiveDate;
 use finance_application::services::cashflow_service::CashflowQueryService;
+use finance_application::services::scenario_service::ScenarioService;
 use finance_application::services::transaction_service::{
     CreateEntryCommand, CreateTransactionCommand, TransactionService,
 };
+use finance_domain::ScenarioEvent;
 use finance_domain::{LedgerDirection, PriorityLevel, TransactionStatus};
 use finance_infrastructure::PgCashflowRepository;
 use finance_infrastructure::{PgEventStoreRepository, PgTransactionRepository};
-use finance_application::services::scenario_service::ScenarioService;
-use finance_domain::ScenarioEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -91,7 +91,9 @@ pub async fn create_transaction(
                     _ => {
                         return Err((
                             StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(json!({"error" : format!("Invalid account type in database for code '{}'", entry.account_code) })),
+                            Json(
+                                json!({"error" : format!("Invalid account type in database for code '{}'", entry.account_code) }),
+                            ),
                         ));
                     }
                 };
@@ -275,48 +277,26 @@ mod tests {
         router::build(AppState { pool })
     }
 
-    #[tokio::test]
+        #[tokio::test]
     async fn test_create_transaction_happy_path() {
         let app = setup_app().await;
 
-
-        
-        let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
-        let pool = sqlx::PgPool::connect(&database_url).await.unwrap();
-        let workspace_id = sqlx::query!("SELECT id FROM workspaces LIMIT 1").fetch_one(&pool).await.unwrap().id;
-        let cash_acc = sqlx::query!("SELECT id FROM accounts WHERE code = 'assets.cash' AND workspace_id = $1", workspace_id).fetch_one(&pool).await.unwrap().id;
-        let equity_acc = sqlx::query!("SELECT id FROM accounts WHERE code = 'equity.initial_balance' AND workspace_id = $1", workspace_id).fetch_one(&pool).await.unwrap().id;
-        let tx_id = uuid::Uuid::new_v4();
-        sqlx::query!(
-            "INSERT INTO transactions (id, workspace_id, title, category, status, priority, valid_date) VALUES ($1, $2, 'Initial', 'Equity', 'realized', 'low', '2026-07-01')",
-            tx_id, workspace_id
-        ).execute(&pool).await.unwrap();
-        sqlx::query!(
-            "INSERT INTO ledger_entries (id, transaction_id, account_id, direction, amount_cents) VALUES ($1, $2, $3, 'debit', 500000)",
-            uuid::Uuid::new_v4(), tx_id, cash_acc
-        ).execute(&pool).await.unwrap();
-        sqlx::query!(
-            "INSERT INTO ledger_entries (id, transaction_id, account_id, direction, amount_cents) VALUES ($1, $2, $3, 'credit', 500000)",
-            uuid::Uuid::new_v4(), tx_id, equity_acc
-        ).execute(&pool).await.unwrap();
-
         let payload = json!({
-
-            "title": "DevAccount July",
-            "category": "Operational Corp",
+            "title": "Client Payment July",
+            "category": "Income Corp",
             "status": "planned",
             "priority": "high",
             "valid_date": "2026-07-15",
             "entries": [
                 {
-                    "account_code": "expense.operational_pj",
+                    "account_code": "assets.cash",
                     "direction": "debit",
-                    "amount_cents": 24990
+                    "amount_cents": 500000
                 },
                 {
-                    "account_code": "assets.cash",
+                    "account_code": "income.pj_gross",
                     "direction": "credit",
-                    "amount_cents": 24990
+                    "amount_cents": 500000
                 }
             ]
         });
@@ -334,10 +314,12 @@ mod tests {
             .unwrap();
 
         let status = response.status();
-        let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
         println!("Response: {:?}", String::from_utf8_lossy(&body_bytes));
 
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(status, StatusCode::CREATED);
     }
 
     #[tokio::test]
@@ -492,8 +474,13 @@ mod tests {
             .unwrap();
 
         let status = response.status();
-        let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        println!("Simulate Response: {:?}", String::from_utf8_lossy(&body_bytes));
+        let body_bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        println!(
+            "Simulate Response: {:?}",
+            String::from_utf8_lossy(&body_bytes)
+        );
 
         assert_eq!(status, StatusCode::OK);
 
@@ -561,7 +548,7 @@ pub async fn post_ai_chat(
     // - get_daily_cashflow
     // - simulate_expense
     // - create_shadow_scenario
-    
+
     let mock_reply = format!(
         "Understood your message: '{}'. Currently I am only analyzing the current context using my read tools. I notice that the cash for June is in TIGHT status.",
         payload.message
@@ -575,4 +562,3 @@ pub async fn post_ai_chat(
 
     Ok((StatusCode::OK, Json(response)))
 }
-
